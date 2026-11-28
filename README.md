@@ -1,88 +1,95 @@
-# OnluyenKit
+# 🦉 OnluyenKit
 
-Extension cho Chrome/Edge và CLI Node.js để đọc nội dung trên Onluyen, xuất đề, tạo prompt AI, lưu ghi chú và điền đáp án từ JSON hoặc Gemini.
+> Chrome/Edge MV3 Extension & Node.js CLI hỗ trợ đọc đề thi trên `app.onluyen.vn` (bảo toàn LaTeX/MathML & hình ảnh), tạo prompt AI, giải qua Gemini API và tự động điền đáp án an toàn.
 
-## Cài extension
+![Manifest V3](https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2f80ed?style=flat-square)
+![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-16a34a?style=flat-square)
+![Zero Build](https://img.shields.io/badge/Runtime-Zero--Build%20JS-a855f7?style=flat-square)
 
-1. Clone repo hoặc tải **Code → Download ZIP** và giải nén.
-2. Mở `chrome://extensions` hoặc `edge://extensions`, bật **Developer mode**.
-3. Chọn **Load unpacked**, trỏ tới thư mục có `manifest.json`.
-4. Mở bài trên `app.onluyen.vn`, tải lại trang và mở extension.
+[Tính năng](#-tính-năng) • [Cài đặt](#-cài-đặt-extension) • [Sử dụng](#-hướng-dẫn-sử-dụng) • [CLI](#-cli-tùy-chọn) • [Kiến trúc & Test](#-kiến-trúc--kiểm-thử) • [Bảo mật](#-dữ-liệu--quyền-truy-cập) • [Báo lỗi](#-báo-lỗi)
 
-Extension chạy trực tiếp, không cần Node.js hoặc bước build. Khi cập nhật mã, reload extension rồi tải lại trang Onluyen.
+---
 
-## Sử dụng
+## ✨ Tính năng
 
-- **Giải & Tự Điền**: lấy đáp án từ trang kết quả/History, tạo prompt cho AI ngoài, nạp JSON và bắt đầu tự điền.
-- **API Key (Gemini)**: thêm key cá nhân để gọi Gemini trực tiếp. API có thể tính phí theo tài khoản của bạn.
-- **Ghi Chú & Feedback**: xuất Markdown/JSON, lưu ghi chú và gửi báo lỗi.
+- **Đọc đề nguyên bản:** Thu thập cả câu hỏi, hình ảnh và công thức Toán/Lý (LaTeX/MathML) mà không làm biến dạng văn bản Tiếng Anh hay câu hỏi nhiều phần tư liệu.
+- **Hỗ trợ đầy đủ các dạng bài Onluyen:** Trắc nghiệm (`MCQ`), Đúng/Sai (`TF`), Trả lời ngắn (`SHORT` trên MathPlay), bài thi toàn trang (`/school/test/docx/…`) và Tự luyện (`/practices/…`).
+- **2 luồng giải AI linh hoạt:** Gọi trực tiếp **Gemini API** (`gemini-2.5-pro` / `gemini-2.5-flash`) với key pool cá nhân, hoặc **Sao chép Prompt AI** kèm ảnh để dùng với ChatGPT, Claude, Gemini Web.
+- **Chống đảo đáp án:** Khớp bằng `snapshot_id`, ID câu/ID lựa chọn và nội dung cấu trúc; có thể trích xuất đáp án chuẩn trực tiếp từ trang Kết quả/History đã chấm.
+- **An toàn mặc định (Best-Effort):** Tự động cô lập câu lỗi/thiếu đáp án để điền trọn các câu hợp lệ còn lại và báo rõ danh sách câu cần tự kiểm tra. Extension **không bao giờ tự bấm Nộp bài**.
 
-Prompt có thể kèm ảnh tải xuống. Đính kèm những ảnh đó khi gửi prompt cho AI để xử lý phương án hình vẽ. JSON nên giữ ID câu, ID lựa chọn và nội dung đáp án; chữ A/B/C/D có thể đổi khi đề xáo trộn.
+---
 
-Xuất prompt dùng nguồn văn bản, LaTeX và MathML, độc lập với bộ đối chiếu công thức. LaTeX gốc được giữ nguyên; MathML được chuyển sang LaTeX khi giữ được cấu trúc, hoặc xuất nguyên trong khối `[MathML]`. Cú pháp parser chưa hỗ trợ không làm mất câu hay lựa chọn. Thiếu nguồn hoặc chưa render vẫn phải đọc lại trước khi xuất. Không có bước chụp màn hình/OCR.
+## 📦 Cài đặt Extension
 
-Prompt dài được chia theo câu, dùng chung `snapshot_id`. Nếu có nhiều phần, tiện ích lưu các file `OnluyenKit-prompt-N.txt` vào Downloads và sao chép phần đầu. Gửi từng phần cho AI rồi gộp các mảng JSON trước khi nạp. CLI/Gemini xử lý các phần lần lượt. Một câu riêng vượt giới hạn sẽ được báo rõ, không cắt nội dung.
+Extension chạy trực tiếp không cần cài Node.js hay bước build:
 
-Ảnh base64 và SVG dựng công thức không được tính vào giới hạn đọc văn bản/công thức. Ảnh được thu riêng; LaTeX và MathML gốc vẫn giữ trong prompt. Một câu ngắn có ảnh lớn sẽ không bị báo quá dài chỉ vì dữ liệu ảnh.
+1. Clone repo hoặc tải **Code → Download ZIP** rồi giải nén.
+2. Mở `chrome://extensions` (hoặc `edge://extensions`) và bật **Developer mode**.
+3. Chọn **Load unpacked**, trỏ tới thư mục gốc chứa [`manifest.json`](manifest.json).
+4. Mở bài kiểm tra/luyện tập trên `app.onluyen.vn`, tải lại trang (`F5`) và mở biểu tượng **OnluyenKit**.
 
-Trước khi tự điền, tiện ích đọc và kiểm tra toàn bộ đề. Nếu API thiếu câu, nó mở từng câu bằng thanh điều hướng rồi trở về câu ban đầu, chưa chọn đáp án. Một lỗi ở bất kỳ câu nào sẽ chặn cả lượt tự điền và giữ database cũ. Trang luyện tập không cho đọc trước đủ đề sẽ được báo rõ thay vì trả lời để mở câu tiếp theo.
+> Khi kéo bản cập nhật mới từ repo, bấm **Reload** extension rồi `F5` lại trang Onluyen.
 
-Số câu và nút chuyển câu được lấy từ các ô trên phiếu trả lời. Các số trong đề, công thức, bộ đếm hoặc thanh điều hướng khác không được tính là câu hỏi, kể cả khi toàn trang có class `sidebar-fixed`.
+---
 
-Đề DOCX ở đường dẫn `/school/test/docx/…` được đọc trực tiếp từ các câu trong trang, gồm MCQ và Đúng/Sai. Số câu được kiểm tra với API và phiếu trả lời. Bot dùng ID của từng câu để điền, bấm đúng nút lựa chọn và chờ trạng thái `active` cùng xác nhận đã làm trên phiếu. Dạng này lưu khi chọn, không cần nút **Trả lời** hay chuyển từng câu; extension không tự bấm **Nộp bài**. CLI dùng cùng cách đọc và điền, vẫn nộp bài theo tùy chọn `--submit`.
+## 🚀 Hướng dẫn sử dụng
 
-Popup, content script và CLI nhận cùng ID bài ở các đường dẫn làm bài, DOCX và History. Database được lưu theo ID thật của bài; mở lại popup trên cùng đề DOCX không bị coi là chuyển bài. Nếu chuyển sang một bài khác trong lúc chờ phản hồi, popup vẫn từ chối kết quả của bài trước.
+| Luồng sử dụng | Cách thao tác trong Popup |
+| :--- | :--- |
+| **1. Prompt cho AI ngoài** | Bấm **Sao chép Prompt AI** (ảnh tự lưu vào `Downloads/Onluyen-Prompt`) → gửi AI → dán JSON kết quả vào ô nhập → bấm **Nạp Database** → **Bắt đầu Tự Điền**. |
+| **2. AI Tự Giải 1-Click** | Thêm API key vào tab **API Key (Gemini)** (Paid chạy `gemini-2.5-pro`, Free chạy `gemini-2.5-flash`) → quay lại tab chính bấm **AI Tự Giải Trực Tiếp**. |
+| **3. Lấy đáp án từ History** | Mở trang Kết quả bài đã làm → bấm **Lấy & Sao chép đáp án** để lưu đáp án kèm ID & nội dung gốc, dùng lại khi làm lại đề bị xáo trộn. |
 
-Mảng dữ liệu API có thể chứa cả tiêu đề phần và tư liệu. Bộ đếm chỉ tính câu hỏi thực tế, kể cả các câu con trong nhóm tư liệu; ví dụ 18 mục API gồm 16 câu không khiến bot chờ thêm hai câu. Các mục tư liệu vẫn được giữ làm nguồn prompt. Nếu DOCX thiếu câu hoặc lựa chọn, báo cáo nêu số câu đã đọc, số câu từ API/phiếu trả lời và câu/ý chưa render.
+**Công cụ chẩn đoán & học tập đi kèm:**
+- **Kiểm tra toàn bộ đề / Xuất báo cáo lỗi:** Đối chiếu JSON với đề trực tiếp trên trang mà không chọn đáp án, tải về báo cáo JSON nếu có sai lệch.
+- **Debug:** Tải nhật ký từng câu của lần chạy bot gần nhất (không chứa nội dung đề hay đáp án).
+- **Tab Ghi Chú & Feedback:** Tạo prompt gia sư Socratic (**Prompt Gợi ý**), xuất đề sang Markdown/JSON và lưu ghi chú cục bộ.
 
-Trong cùng tab và bài làm, tạo prompt, nạp database và tự điền dùng chung bản đề đã đọc. Bấm **Bắt đầu Tự Điền** có thể nạp luôn JSON trong ô; không cần nạp riêng trước. JSON đã xác minh không bị kiểm tra toàn đề lần nữa. Chuyển bài, thay nguồn API, số câu hoặc nội dung đang hiển thị làm mất hiệu lực bản lưu. Trước mỗi lần chọn/lưu đáp án, bot vẫn kiểm tra câu trên giao diện.
+<details>
+<summary>📄 Xem định dạng JSON đáp án chuẩn</summary>
 
-API tải bổ sung trong lúc đọc hoặc lưu được đối chiếu với đề đã thu. Nếu dữ liệu bổ sung khớp, tiện ích giữ snapshot và dùng tiếp, không quét lại toàn đề. Thay wrapper, khoảng trắng hoặc định dạng công thức tương đương không được coi là đổi đề. ID, nội dung và thứ tự lựa chọn thực sự thay đổi vẫn làm mất hiệu lực bản kiểm tra.
-
-Với câu trả lời ngắn MathPlay, ô nhập, phần hiển thị lại đáp án và nút thao tác được tách khỏi nguồn đề. Điền đáp án hoặc đổi nút từ **Bỏ qua** sang **Trả lời** không làm hết hiệu lực snapshot. Hướng dẫn, công thức và đơn vị bên cạnh ô nhập vẫn được kiểm tra; History đọc đáp án riêng.
-
-Nếu đáp án đang chọn khớp database nhưng nút vẫn là **Bỏ qua**, bot có thể bấm để chuyển tiếp. Đúng/Sai phải khớp đủ tất cả các ý; ô trống hoặc nhiều lựa chọn đang chọn cùng lúc sẽ không được coi là hoàn thành.
-
-Câu trả lời ngắn được nhập qua cơ chế chỉnh sửa của trình duyệt để MathPlay ghi nhận giá trị. Giá trị xuất hiện trong ô chưa đủ để coi là đã lưu: bot chờ **Trả lời**, hoặc chỉ dùng **Bỏ qua** khi phiếu trả lời xác nhận câu đã làm và đáp án khớp. Sau khi bấm lưu, nếu phiếu vẫn đánh dấu chưa làm thì bot dừng, dù trang đã chuyển câu. Sửa một đáp án đã lưu cũng cần xác nhận giá trị mới; trạng thái đã làm của đáp án cũ không được dùng thay thế.
-
-**Kiểm tra toàn bộ đề** đọc lại đề và kiểm tra JSON trong ô mà không thay database; dùng nút này khi muốn kiểm tra lại cả những câu chưa mở sau khi đề thay đổi. **Xuất báo cáo lỗi** tải báo cáo JSON cục bộ, gồm số câu, ID, nguồn công thức và phần không khớp. Bạn có thể gửi file này cùng cách tái hiện qua Feedback; tiện ích không tự gửi báo cáo. **Debug** tải nhật ký từng câu của lần chạy bot gần nhất: câu đang mở, câu bot cần, lựa chọn đang chọn và nút đang hiện; nhật ký được xóa khi bắt đầu lần chạy mới và không ghi nội dung đề hay đáp án.
-
-Prompt mới có `snapshot_id`. Chép đúng trường này vào đáp án nếu chỉ dùng chữ cái, khóa a/b/c/d hoặc câu không có ID. Token chỉ có hiệu lực với snapshot của lần tạo prompt đó; database cũ chỉ có vị trí mà không có căn cứ ánh xạ sẽ bị từ chối. Khi lựa chọn đã được xác minh, tiện ích lưu nội dung và nguồn công thức để đối chiếu lại sau khi xáo trộn.
-
-Ví dụ định dạng đáp án:
+Ưu tiên định dạng object bọc gọn kèm `snapshot_id` (lấy tự động trong prompt), hoặc mảng `[...]` trực tiếp:
 
 ```json
-[
-  {
-    "cau": 1,
-    "id": "question-id",
-    "loai": "MCQ",
-    "dap_an": "B",
-    "id_dap_an": "option-id",
-    "noi_dung_dap_an": "x+y≤50."
-  }
-]
+{
+  "snapshot_id": "<token-tu-prompt>",
+  "answers": [
+    { "cau": 1, "id": "12905165", "loai": "MCQ", "dap_an": "B" },
+    { "cau": 2, "id": "12905166", "loai": "TF", "dap_an": { "a": "Đúng", "b": "Sai", "c": "Đúng", "d": "Sai" } },
+    { "cau": 3, "id": "12905167", "loai": "SHORT", "dap_an": "2027" }
+  ]
+}
 ```
 
-Chỉ giữ ID thực tế từ đề; không tự điền các ID ví dụ. Extension và CLI dùng chung bộ xác minh: nội dung có cấu trúc khớp, hoặc ID/vị trí của snapshot hiện tại có căn cứ. Công thức chưa hỗ trợ vẫn có thể ánh xạ theo snapshot hoặc nguồn nguyên dạng; nội dung bổ sung mâu thuẫn hay không xác minh được sẽ bị chặn. `verification` trong JSON mô tả căn cứ ánh xạ, không phải xác suất AI giải đúng. Không dùng điểm giống chuỗi hay biến đổi đại số. Chi tiết ở [MATH_CONTENT.md](MATH_CONTENT.md).
+</details>
 
-Ký hiệu độ như `60°` và LaTeX `60^{\circ}` được đối chiếu với MathML của MathJax, kể cả khi dấu độ nằm trên một nhóm rỗng. Giá trị góc khác, số mũ `0` và toán tử `∘` vẫn khác nhau. Nếu chữ cái hoặc ID mâu thuẫn với nội dung, báo lỗi chỉ ra chính lựa chọn đó.
+---
 
-## CLI (tùy chọn)
+## 🖥️ CLI (tùy chọn)
 
-Cần Node.js 22.12+ và Chrome hoặc Edge đã cài trên máy.
+Dùng để chạy hàng loạt bài kiểm tra qua Puppeteer (**Node.js 22.12+** + Chrome/Edge).
 
 ```sh
 npm ci
-```
 
-Mở `bulk-tests.txt`, xóa dòng ví dụ rồi dán URL bài của bạn, mỗi dòng một URL. Dòng bắt đầu bằng `#` được bỏ qua.
+# Chế độ chạy thử (không bấm Nộp bài cuối cùng)
+npm run bulk:dry
 
-```sh
+# Hoặc truyền tham số chi tiết
 node cli/bulk-runner.js --links bulk-tests.txt --answers answers.json --dry-run --headed
 ```
 
-Runner hỏi thông tin đăng nhập khi chạy. Có thể dùng `--gemini-config config.json` hoặc biến môi trường `GEMINI_API_KEY` / `GEMINI_API_KEYS` nếu cần Gemini. File cấu hình tối thiểu:
+| Tham số | Mặc định | Mô tả |
+| :--- | :--- | :--- |
+| `--links <file>` | `bulk-tests.txt` | Danh sách URL bài thi (mỗi dòng 1 link, `#` để bỏ qua). |
+| `--answers <files>` | — | File JSON đáp án có sẵn (nhiều file cách nhau bằng dấu phẩy). |
+| `--gemini-config <file>` | `config.json` | File JSON cấu hình `geminiApiKeys` / `paidApiKeys` (hoặc dùng env `GEMINI_API_KEY` / `GEMINI_API_KEYS`). |
+| `--dry-run` / `--submit` | `--dry-run` | `--submit` bật chế độ kiểm tra **Strict** toàn đề trước khi nộp bài cuối. |
+| `--headed` / `--headless` | `--headed` | Hiện hoặc ẩn cửa sổ trình duyệt khi chạy. |
+
+<details>
+<summary>⚙️ Mẫu config.json tối thiểu cho Gemini CLI</summary>
 
 ```json
 {
@@ -90,44 +97,40 @@ Runner hỏi thông tin đăng nhập khi chạy. Có thể dùng `--gemini-conf
 }
 ```
 
-`--dry-run` vẫn có thể chọn và lưu đáp án trên trang, nhưng không nộp bài cuối cùng. Thêm `--submit` khi muốn nộp. `--headless` chạy không hiện cửa sổ trình duyệt. Trên Windows có thể dùng `run-bulk-dry.cmd` hoặc `run-bulk.cmd` (script thứ hai có nộp bài).
+</details>
 
-Cache và log được tạo trong `cache/` và `logs/`. Các thư mục này và cấu hình key được bỏ qua bởi Git. `bulk-tests.txt` trong repo chỉ chứa ví dụ; đừng commit link bài cá nhân khi chỉnh file này.
+---
 
-CLI dùng cùng bộ kiểm tra với extension. Khi chạy gặp lỗi đối chiếu, báo cáo được lưu tại `cache/onluyen-match-report.json`.
-
-CLI chuẩn bị snapshot qua cùng content driver, dùng lại cho prompt, nhập JSON và tự điền. JSON thay đổi chỉ cần đối chiếu trên nguồn đã thu; không quét toàn đề thêm một lần khi nguồn không đổi. Nội dung gốc người dùng gửi được giữ bên cạnh nguồn lựa chọn đã xác minh trong cache.
-
-## Phát triển
+## 🧪 Kiến trúc & Kiểm thử
 
 ```sh
-npm ci
-npm test
+npm test   # Chạy toàn bộ 8 suites (unit + Puppeteer DOM/popup/CLI/DOCX)
 ```
 
-- `core/`: `dom-utils.js`, `content-extract.js`, `matcher.js`, `prompt-builder.js`, `gemini-client.js` (dùng chung cho Extension và CLI).
-- `adapters/`: `mathplay.js`, `step-school.js`, `docx.js`, `practice.js`, `history.js`, `registry.js` (tách riêng từng dạng đề).
-- `content.js`, `inject.js`: điều phối thu thập đề, xác minh và tự điền Best-Effort.
-- `math-content.js`: facade tương thích ngược cho `OnluyenMath`.
-- `background.js`: gọi API, lưu trữ và tải file.
-- `popup.html`, `popup.js`: giao diện extension.
-- `cli/bulk-runner.js`: runner Puppeteer (giữ Strict Mode khi dùng `--submit`).
-- `tests/`: kiểm thử bộ đọc, khả năng chịu lỗi Toán/Lý/Anh (`resilience.test.js`), DOM và CLI.
+| Thành phần | Vai trò chính |
+| :--- | :--- |
+| [`core/`](core/) | Tiện ích DOM (`dom-utils`), trích xuất đề (`content-extract`), đối chiếu công thức 4 tầng (`matcher`), tạo prompt (`prompt-builder`), Gemini client (`gemini-client`). |
+| [`adapters/`](adapters/) | Bộ điều hợp theo từng giao diện: `step-school`, `mathplay`, `docx`, `practice`, `history`, `registry`. |
+| [`content.js`](content.js), [`inject.js`](inject.js) | Hook API đề thi trong page context và điều phối quy trình thu thập/tự điền. |
+| [`background.js`](background.js), [`popup.html`](popup.html), [`popup.js`](popup.js) | Service worker MV3 và giao diện điều khiển extension. |
+| [`cli/bulk-runner.js`](cli/bulk-runner.js) | Runner Puppeteer dùng chung driver với extension. |
 
-Kiểm thử DOM cần Chrome/Edge hoặc Chromium mà Puppeteer quản lý. Để báo lỗi chọn sai khi xáo trộn, gửi ID câu và thứ tự lựa chọn trước/sau nếu có.
+Chi tiết đặc tả đối chiếu công thức và quy ước phát triển xem tại [`MATH_CONTENT.md`](MATH_CONTENT.md) và [`AGENTS.md`](AGENTS.md).
 
-## Dữ liệu và quyền truy cập
+---
 
-Key, database và ghi chú của extension được lưu trong `chrome.storage.local`. Khi dùng Gemini, nội dung đề và ảnh liên quan được gửi tới Gemini API. Quyền truy cập HTTPS được dùng để lấy ảnh trong đề. Feedback chỉ sao chép mẫu vào clipboard và mở kênh liên hệ; không tự gửi dữ liệu hay thu thập telemetry.
+## 🔒 Dữ liệu & Quyền truy cập
 
-Repo không chứa key, tài khoản, cache, log hoặc danh sách bài cá nhân. Kiểm tra thông tin nhạy cảm trước khi đính kèm ảnh hay file báo lỗi.
+- API key, database đáp án và ghi chú được lưu cục bộ trong `chrome.storage.local`.
+- Dữ liệu đề/ảnh chỉ được gửi tới `generativelanguage.googleapis.com` khi bạn kích hoạt tính năng Gemini; không có telemetry hay máy chủ trung gian.
+- `config.json`, `.env`, `cache/`, `logs/` và file tạm `tmp-*` được loại trừ trong [`.gitignore`](.gitignore). Không commit URL bài cá nhân trong `bulk-tests.txt`.
 
-## Feedback
+---
 
-Mở **Feedback / Báo lỗi** trong extension để sao chép mẫu báo lỗi, hoặc liên hệ qua:
+## 🐛 Báo lỗi
+
+Mở **Feedback / Báo lỗi** trong extension để sao chép mẫu thông tin (đính kèm file từ **Xuất báo cáo lỗi** hoặc **Debug** đã che thông tin cá nhân) và gửi qua:
 
 - [GitHub Issues](https://github.com/shizunavn/onluyen-kit/issues)
 - Discord: `lam017367`
 - [Facebook](https://www.facebook.com/profile.php?id=61591530574387)
-
-Gửi phiên bản extension, các bước tái hiện, kết quả mong đợi và ảnh lỗi đã che thông tin cá nhân.
