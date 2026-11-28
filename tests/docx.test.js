@@ -6,9 +6,14 @@ const { prepareExam, enterTest, testIdFromUrl, historyUrlForTest, parseApiQuesti
 
 const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/docx-sections-16.html'), 'utf8');
 const url = 'https://app.onluyen.vn/school/test/docx/docx-fixture';
-const send = (page, message) => page.evaluate(payload => new Promise(resolve => {
-  window.__CLI_CONTENT_LISTENER__(payload, {}, resolve);
-}), message);
+const send = (page, message) => {
+  const withStrict = ['OL_LOAD_DATABASE', 'OL_START_BOT'].includes(message?.action) && message.strict === undefined
+    ? { ...message, strict: true }
+    : message;
+  return page.evaluate(payload => new Promise(resolve => {
+    window.__CLI_CONTENT_LISTENER__(payload, {}, resolve);
+  }), withStrict);
+};
 
 async function mount(browser, mode = {}) {
   const page = await browser.newPage();
@@ -90,7 +95,13 @@ async function mountPopup(browser, contentPage) {
 (async () => {
   assert.equal(testIdFromUrl(url), 'docx-fixture');
   assert.equal(historyUrlForTest(url), 'https://app.onluyen.vn/school/test/history/docx-fixture');
-  const browser = await puppeteer.launch({ headless: true });
+  const executablePath = [
+    process.env.CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+  ].filter(Boolean).find(f => fs.existsSync(f));
+  const browser = await puppeteer.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
   try {
     const { page, prepared } = await mount(browser);
     assert.equal(prepared.count, 16);

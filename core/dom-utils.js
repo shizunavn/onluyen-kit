@@ -1,0 +1,322 @@
+(function (root, factory) {
+  const mod = factory(root);
+  if (typeof module === 'object' && module.exports) module.exports = mod;
+  else {
+    root.OnluyenKit = root.OnluyenKit || {};
+    root.OnluyenKit.domUtils = mod;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  function cleanText(value) {
+    return String(value || '')
+      .replace(/<\/?[A-Za-z][^>]*>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&#(\d+);/g, (_match, code) => String.fromCodePoint(Number(code)))
+      .replace(/\u00a0/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n[ \t]+/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function isVisible(element) {
+    if (typeof Element === 'undefined' || !(element instanceof Element)) return false;
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+  }
+
+  function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  function testIdFromUrl(url) {
+    try {
+      const path = new URL(url || (typeof location !== 'undefined' ? location.href : ''), 'https://app.onluyen.vn').pathname;
+      const match = path.match(/^\/school\/test\/(?:(?:step|docx|history|result)\/)?([^/?#]+)/i)
+        || path.match(/^\/practices\/([^/?#]+)/i);
+      return match?.[1] || null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function examStorageKey(url) {
+    const id = testIdFromUrl(url);
+    return id ? `onluyen_saved_db:${id}` : null;
+  }
+
+  async function waitForCondition(predicate, timeoutMs = 12000, intervalMs = 80, guard = () => true) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!guard()) return false;
+      if (predicate()) return true;
+      await sleep(intervalMs);
+    }
+    return false;
+  }
+
+  async function waitForConditionQuiet(predicate, {
+    quietMs = 250,
+    timeoutMs = 15000,
+    intervalMs = 60,
+    guard = () => true,
+    immediateIf = null
+  } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    let confirmedAt = null;
+    while (Date.now() < deadline) {
+      if (!guard()) return null;
+      const value = predicate();
+      if (value) {
+        if (immediateIf && immediateIf(value)) return value;
+        if (confirmedAt === null) confirmedAt = Date.now();
+        if (Date.now() - confirmedAt >= Math.max(0, quietMs - 20)) return value;
+      } else {
+        confirmedAt = null;
+      }
+      await sleep(intervalMs);
+    }
+    return null;
+  }
+
+  function createDebugLogger(storageKey = 'onluyen_bot_debug_log', maxLines = 400) {
+    let lines = [];
+    let loaded = false;
+    let writeChain = Promise.resolve();
+
+    function storageApi() {
+      return typeof chrome !== 'undefined' && chrome?.storage?.local ? chrome.storage.local : null;
+    }
+
+    function readStorage() {
+      const storage = storageApi();
+      if (!storage) return Promise.resolve('');
+      return new Promise(resolve => {
+        try {
+          storage.get([storageKey], data => {
+            resolve(String(data?.[storageKey] || ''));
+          });
+        } catch (_error) {
+          resolve('');
+        }
+      });
+    }
+
+    function writeStorage(text) {
+      const storage = storageApi();
+      if (!storage) return Promise.resolve();
+      return new Promise(resolve => {
+        let settled = false;
+        const done = () => { if (!settled) { settled = true; resolve(); } };
+        try {
+          const maybePromise = storage.set({ [storageKey]: text }, done);
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.then(done, done);
+          } else {
+            setTimeout(done, 25);
+          }
+        } catch (_error) {
+          done();
+        }
+      });
+    }
+
+    function enqueueWrite(fn) {
+      writeChain = writeChain.then(fn, fn).catch(() => {});
+      return writeChain;
+    }
+
+    async function ensureLoaded() {
+      if (loaded) return;
+      const existing = await readStorage();
+      if (!loaded) {
+        const storedLines = existing.split(/\r?\n/).filter(Boolean);
+        lines = storedLines.concat(lines).slice(-maxLines);
+        loaded = true;
+      }
+    }
+
+    function clear() {
+      lines = [];
+      loaded = true;
+      return enqueueWrite(() => writeStorage(''));
+    }
+
+    function log(text) {
+      const line = `${new Date().toISOString()} ${text}`;
+      lines.push(line);
+      if (lines.length > maxLines) lines = lines.slice(-maxLines);
+      return enqueueWrite(async () => {
+        await ensureLoaded();
+        await writeStorage(lines.slice(-maxLines).join('\n'));
+      });
+    }
+
+    async function begin(total) {
+      await clear();
+      return log(`bắt đầu › tổng ${total} câu`);
+    }
+
+    async function read() {
+      await writeChain;
+      await ensureLoaded();
+      if (lines.length) return lines.join('\n');
+      return readStorage();
+    }
+
+    return { begin, log, read, clear };
+  }
+
+  function normalizeImageSource(value, baseHref) {
+    const source = String(value || '').trim();
+    if (!source) return null;
+    if (/^data:image\//i.test(source) || /^blob:/i.test(source)) return source;
+    try {
+      const base = baseHref || (typeof location !== 'undefined' ? location.href : 'https://app.onluyen.vn/');
+      const absolute = new URL(source, base);
+      return /^https?:$/i.test(absolute.protocol) ? absolute.href : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function uniqueImages(images) {
+    const seen = new Set();
+    return (images || []).filter(image => {
+      if (!image?.src || seen.has(image.src)) return false;
+      seen.add(image.src);
+      return true;
+    });
+  }
+
+  function imagesFromHtml(...htmlValues) {
+    const images = [];
+    for (const html of htmlValues.flat(Infinity)) {
+      if (!html || typeof html !== 'string' || !/<img\b/i.test(html)) continue;
+      if (typeof document !== 'undefined') {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        for (const image of template.content.querySelectorAll('img')) {
+          const src = normalizeImageSource(image.getAttribute('src') || image.getAttribute('data-src') || image.getAttribute('data-original'));
+          if (src) images.push({ src, alt: cleanText(image.getAttribute('alt')) });
+        }
+      } else {
+        const regex = /<img\b[^>]*?\b(?:src|data-src|data-original)\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi;
+        for (const match of html.matchAll(regex)) {
+          const raw = (match[1] ?? match[2] ?? '').replace(/&amp;/gi, '&');
+          const src = normalizeImageSource(raw, 'https://app.onluyen.vn/');
+          if (src) images.push({ src, alt: '' });
+        }
+      }
+    }
+    return uniqueImages(images);
+  }
+
+  function imagesFromRoot(root) {
+    if (!root) return [];
+    return uniqueImages([...root.querySelectorAll('.question-name img, .question-text img, .question-option img, .select-item img')]
+      .map(image => ({
+        src: normalizeImageSource(image.currentSrc || image.src || image.getAttribute('data-src') || image.getAttribute('data-original')),
+        alt: cleanText(image.alt)
+      }))
+      .filter(image => image.src));
+  }
+
+  function choiceImages(root) {
+    if (!root) return [];
+    return uniqueImages([...root.querySelectorAll('img')].map(image => ({
+      src: normalizeImageSource(image.currentSrc || image.getAttribute('src') || image.getAttribute('data-src') || image.getAttribute('data-original')),
+      alt: cleanText(image.alt)
+    })));
+  }
+
+  function imageMimeFromSource(source) {
+    return String(source || '').match(/^data:(image\/[\w.+-]+)[;,]/i)?.[1]?.toLowerCase() || null;
+  }
+
+  function detectedImageMime(base64, declaredMime = '') {
+    if (/^iVBOR/i.test(base64)) return 'image/png';
+    if (/^\/9j\//i.test(base64)) return 'image/jpeg';
+    if (/^R0lGOD/i.test(base64)) return 'image/gif';
+    if (/^UklGR/i.test(base64)) return 'image/webp';
+    return /^image\//i.test(declaredMime) ? declaredMime.toLowerCase() : 'image/png';
+  }
+
+  function imageExtension(image) {
+    const base64 = String(image?.src || '').match(/^data:image\/[\w.+-]+;base64,([^\s]+)/i)?.[1] || '';
+    if (/^iVBOR/i.test(base64)) return 'png';
+    if (/^\/9j\//i.test(base64)) return 'jpg';
+    if (/^R0lGOD/i.test(base64)) return 'gif';
+    if (/^UklGR/i.test(base64)) return 'webp';
+    const mime = imageMimeFromSource(image?.src);
+    if (mime === 'image/jpeg') return 'jpg';
+    if (mime === 'image/webp') return 'webp';
+    if (mime === 'image/gif') return 'gif';
+    if (mime === 'image/svg+xml') return 'svg';
+    try {
+      const extension = new URL(image?.src).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
+      if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg'].includes(extension)) return extension === 'jpeg' ? 'jpg' : extension;
+    } catch (_error) {}
+    return 'png';
+  }
+
+  function bytesToBase64(bytes) {
+    if (typeof Buffer !== 'undefined' && typeof btoa !== 'function') {
+      return Buffer.from(bytes).toString('base64');
+    }
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function normalizeSubQuestionKey(value, fallbackIndex) {
+    const match = cleanText(value).match(/([a-z])\s*[).:\]]?/i);
+    return match?.[1]?.toLowerCase() || String.fromCharCode(97 + fallbackIndex);
+  }
+
+  function truthValue(value) {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : null;
+    const normalized = cleanText(value).toLowerCase();
+    if (/^(đúng|dung|true|1)$/.test(normalized)) return true;
+    if (/^(sai|false|0)$/.test(normalized)) return false;
+    return null;
+  }
+
+  function normalizeShortAnswer(value) {
+    return cleanText(value).normalize('NFKC').replace(/\s+/g, '');
+  }
+
+  return {
+    cleanText,
+    isVisible,
+    sleep,
+    testIdFromUrl,
+    examStorageKey,
+    waitForCondition,
+    waitForConditionQuiet,
+    createDebugLogger,
+    normalizeImageSource,
+    uniqueImages,
+    imagesFromHtml,
+    imagesFromRoot,
+    choiceImages,
+    imageMimeFromSource,
+    detectedImageMime,
+    imageExtension,
+    bytesToBase64,
+    normalizeSubQuestionKey,
+    truthValue,
+    normalizeShortAnswer
+  };
+});

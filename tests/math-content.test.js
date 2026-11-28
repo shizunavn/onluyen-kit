@@ -90,7 +90,8 @@ cases.equal.push(['Dated 18/12/2021.', '<p>Dated 18/12/2021.</p>']);
 cases.different.push([dateQuestionHtml, dateQuestionHtml.replace('18/12/2021', '19/12/2021')]);
 cases.different.push(['Ngày 18/12/2021.', 'Ngày 18/11/2021.']);
 cases.different.push(['Ngày 18/12/2021.', 'Ngày 18/12/2022.']);
-cases.unsupported.push('18/12/2021', 'Ngày $18/12/2021$.', 'Ngày 18/12/2021, tỉ lệ 1/2/3.', 'Tỉ số 18/12/2021.', 'Ngày 29/02/2021.');
+cases.unsupported.push('Ngày $18/12/2021$.', 'Ngày 18/12/2021, tỉ lệ 1/2/3.', 'Ngày 29/02/2021.');
+cases.equal.push(['18/12/2021', '18/12/2021'], ['Tỉ số 18/12/2021.', 'Tỉ số 18/12/2021']);
 assert.equal(math.canonicalize(dateQuestionHtml).status, 'ok', 'User-provided vaccination HTML must remain readable');
 assert.ok(math.readContent(dateQuestionHtml).segments.some(s => s.format === 'text' && s.raw.includes('18/12/2021')), 'Retain date text and slashes instead of inventing fraction structure');
 const setQuestionHtml = fs.readFileSync(path.join(__dirname, 'fixtures/set-one-sided-fences-question.html'), 'utf8');
@@ -245,7 +246,7 @@ for (let exponent = 1; exponent <= 20; exponent++) {
   const browser = await puppeteer.launch({ executablePath, headless: true });
   try {
     const page = await browser.newPage();
-    await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '../math-content.js'), 'utf8') });
+    await require('./helpers/load-driver').loadMathInPage(page);
     const actual = await page.evaluate(corpus => ({
       equal: corpus.equal.map(([a, b]) => window.OnluyenMath.compare(a, b).status),
       different: corpus.different.map(([a, b]) => window.OnluyenMath.compare(a, b).status),

@@ -7,13 +7,20 @@ const readline = require('node:readline');
 const crypto = require('node:crypto');
 const puppeteer = require('puppeteer');
 const math = require('../math-content');
+const domUtils = require('../core/dom-utils');
+const contentExtract = require('../core/content-extract');
+const promptBuilder = require('../core/prompt-builder');
+const geminiClient = require('../core/gemini-client');
 const promptSnapshots = new WeakMap();
 
 const ROOT = path.resolve(__dirname, '..');
-const CONTENT_SOURCE = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8');
-const MATH_SOURCE = fs.readFileSync(path.join(ROOT, 'math-content.js'), 'utf8');
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+const DRIVER_SCRIPTS = (MANIFEST.content_scripts?.[0]?.js || ['math-content.js', 'content.js'])
+  .map(rel => fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+const MATH_SCRIPTS = ['core/dom-utils.js', 'core/content-extract.js', 'core/matcher.js', 'core/prompt-builder.js', 'math-content.js']
+  .map(rel => fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 const INJECT_SOURCE = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
-const DEFAULT_MODELS = ['gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash'];
+const DEFAULT_MODELS = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
 
 function exportMatchReport(report) {
   const reportFile = path.join(ROOT, 'cache', 'onluyen-match-report.json');
@@ -211,14 +218,7 @@ function answerFilesFromArgs(args) {
 }
 
 function parseJsonArray(input) {
-  let text = String(input || '').trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenced) text = fenced[1];
-  const array = text.match(/\[\s*\{[\s\S]*\}\s*\]/);
-  if (array) text = array[0];
-  const parsed = JSON.parse(text);
-  if (!Array.isArray(parsed)) throw new Error('Dữ liệu đáp án phải là một mảng JSON.');
-  return parsed;
+  return promptBuilder.parseJsonAnswerPayload(input);
 }
 
 function loadAnswerBank(files) {
@@ -230,135 +230,17 @@ function loadAnswerBank(files) {
   return entries;
 }
 
-function localizedQuestionData(question) {
-  const language = question?.currentLang || question?.currentLanguage || 'vi';
-  const languages = question?.languagesData || question?.languageData || {};
-  return languages[language] || languages.vi || Object.values(languages)[0] || {};
-}
-
-function imageSourcesFromHtml(...htmlValues) {
-  const images = [];
-  for (const html of htmlValues.flat(Infinity)) {
-    if (!html || typeof html !== 'string') continue;
-    const regex = /<img\b[^>]*?\b(?:src|data-src|data-original)\s*=\s*["']([^"']+)["'][^>]*>/gi;
-    for (const match of html.matchAll(regex)) {
-      const raw = match[1].replace(/&amp;/gi, '&');
-      try {
-        const src = /^data:image\//i.test(raw) ? raw : new URL(raw, 'https://app.onluyen.vn/').href;
-        images.push({ src, alt: '' });
-      } catch (_error) {}
-    }
-  }
-  const seen = new Set();
-  return images.filter(image => image.src && !seen.has(image.src) && seen.add(image.src));
-}
-
-function normalizeApiQuestion(question, fallbackNumber, materialPrompt = '', materialImages = []) {
-  if (!question || typeof question !== 'object') return null;
-  const localized = localizedQuestionData(question);
-  const promptSource = localized.content || localized.question || question.content || question.question || question.contentHtml || '';
-  const prompt = math.text(promptSource);
-  const optionSource = Array.isArray(localized.options) && localized.options.length
-    ? localized.options
-    : Array.isArray(question.options) ? question.options : [];
-  const isTrueFalse = Number(question.typeAnswer) === 1;
-  const isShortAnswer = Number(question.typeAnswer) === 2;
-  const choices = optionSource.map((option, optionIndex) => {
-    option = option || {};
-    const localizedOption = localizedQuestionData({ ...option, currentLang: question.currentLang || question.currentLanguage || 'vi' });
-    const source = typeof option === 'string' ? (/^(?:[a-f0-9]{24}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(option) ? '' : option)
-      : localizedOption.content || localizedOption.text || option.content || option.contentHtml || option.text || option.value || '';
-    return {
-    label: String.fromCharCode((isTrueFalse ? 97 : 65) + optionIndex),
-    text: math.text(source),
-    idOption: option.idOption,
-    math_content: math.metadata(source),
-    images: imageSourcesFromHtml(source)
-  }; });
-  const number = Number(question.stepIndex) >= 0 ? Number(question.stepIndex) + 1 : fallbackNumber;
-  const images = imageSourcesFromHtml(
-    materialImages.map(image => `<img src="${image.src}">`),
-    choices.flatMap(choice => choice.images).map(image => `<img src="${image.src}">`),
-    localized.content,
-    localized.question,
-    question.content,
-    question.question,
-    question.contentHtml,
-    optionSource.map(option => option.content || option.text || option.value)
-  );
-  return {
-    number,
-    origin: 'api',
-    sourceId: question.numberQuestion ? String(question.numberQuestion) : null,
-    answerType: isTrueFalse ? 'TF' : isShortAnswer ? 'SHORT' : 'MCQ',
-    prompt: materialPrompt ? `[Đoạn tư liệu: ${math.text(materialPrompt)}]\n${prompt}` : prompt,
-    math_content: { version: 1, question: materialPrompt ? math.combine('[Đoạn tư liệu:', materialPrompt, ']', promptSource) : math.metadata(promptSource) },
-    choices,
-    expectedChoiceCount: optionSource.length,
-    images
-  };
-}
-
 function parseApiQuestions(rawItems) {
-  const list = [];
-  let fallbackNumber = 1;
-  for (const item of rawItems || []) {
-    const materialQuestions = item?.dataMaterial?.datas || item?.dataMaterial?.data;
-    if (item?.dataMaterial && Array.isArray(materialQuestions)) {
-      const materialHtml = item.dataMaterial.contentHtml || item.dataMaterial.content || '';
-      const materialPrompt = materialHtml;
-      const materialImages = imageSourcesFromHtml(materialHtml);
-      for (const question of materialQuestions) {
-        const normalized = normalizeApiQuestion(question, fallbackNumber++, materialPrompt, materialImages);
-        if (normalized) list.push(normalized);
-      }
-    } else if (item?.dataStandard) {
-      const normalized = normalizeApiQuestion(item.dataStandard, fallbackNumber++);
-      if (normalized) list.push(normalized);
-    }
-  }
-  return list.sort((a, b) => a.number - b.number);
+  return contentExtract.parseApiQuestions(rawItems);
 }
 
 function buildPrompt(questions, preparedSnapshot = null) {
-  const inspection = math.inspectPromptSources(questions);
-  if (!inspection.ok) throw Object.assign(new Error(inspection.issues.map(i => `Câu ${i.number}: ${i.reason}`).join('\n')),
-    { report: math.matchReport(inspection, { cliVersion: require('../package.json').version }) });
   const snapshot = preparedSnapshot || { id: crypto.randomUUID(), signature: math.signature(questions), questions };
   promptSnapshots.set(questions, snapshot);
-  const lines = [
-    'Giải chính xác các câu trắc nghiệm sau.',
-    'Chỉ trả về một mảng JSON, không giải thích.',
-    `snapshot_id: ${snapshot.id}. Chép trường "snapshot_id" này vào từng đáp án; bắt buộc khi thiếu ID câu hoặc chỉ trả đáp án theo vị trí.`,
-    'MCQ: {"cau":1,"id":"123456","loai":"MCQ","dap_an":"A","noi_dung_dap_an":"Nội dung phương án A"}',
-    'Với đáp án là hình, chép id_dap_an nếu có hoặc anh_dap_an: ["URL/data:image base64 của phương án"]. Không mô tả hình thay cho nội dung đáp án. Nếu phương án không có chữ, bỏ noi_dung_dap_an.',
-    'Ảnh base64 được gửi dưới dạng ảnh. Không chép chuỗi base64 dài: dùng id_dap_an; nếu không có ID, chỉ trả chữ cái của snapshot đề này và bỏ noi_dung_dap_an. Runner sẽ lưu nguồn ảnh từ lựa chọn đó.',
-    'Đúng/Sai: {"cau":20,"loai":"TF","dap_an":{"a":"Đúng","b":"Sai","c":"Đúng","d":"Sai"}}',
-    'Trả lời ngắn: {"cau":13,"loai":"SHORT","dap_an":"2"} (giữ nguyên dấu phẩy, dấu trừ hoặc ký hiệu cần nhập)',
-    ''
-  ];
-  for (const question of questions) {
-    lines.push(`=== CÂU ${question.number} ===`);
-    if (question.sourceId) lines.push(`ID câu: ${question.sourceId}`);
-    lines.push(math.toPromptContent(question.math_content?.question || question.prompt).text);
-    if (question.answerType === 'TF') lines.push('Loại: Đúng/Sai cho từng ý.');
-    if (question.answerType === 'SHORT') lines.push('Loại: Trả lời ngắn. Ghi chính xác nội dung cần nhập vào ô đáp án.');
-    for (const choice of question.choices) {
-      const content = math.toPromptContent(choice.math_content || choice.text);
-      lines.push(`${choice.label}${question.answerType === 'TF' ? ')' : '.'} ${content.ok ? content.text : '[Lựa chọn bằng hình ảnh]'}`);
-      if (choice.idOption != null) lines.push(`  id_dap_an: ${JSON.stringify(choice.idOption)}`);
-      if (choice.images?.length) {
-        if (choice.images.every(image => /^https?:\/\//i.test(image.src))) lines.push(`  anh_dap_an: ${JSON.stringify(choice.images.map(image => image.src))}`);
-        else lines.push('  Ảnh base64/blob được đính kèm cho phương án này; trả ID hoặc chữ cái của snapshot, không mô tả bằng lời.');
-      }
-    }
-    (question.images || []).forEach((image, index) => {
-      const labels = question.choices.filter(choice => (choice.images || []).some(item => item.src === image.src)).map(choice => choice.label);
-      lines.push(`Ảnh ${index + 1} của câu này${labels.length ? `, phương án ${labels.join(', ')}` : ', đề bài'} được đính kèm trong yêu cầu; phải quan sát ảnh trước khi trả lời.`);
-    });
-    lines.push('');
-  }
-  return lines.join('\n');
+  return promptBuilder.buildAIPrompt(questions, snapshot.id, {
+    includeFilenames: false,
+    versions: { cliVersion: require('../package.json').version }
+  }).prompt;
 }
 
 function validateAndEnrichAnswers(rawAnswers, questions) {
@@ -489,52 +371,8 @@ function retryDelayMs(response, fallbackMs = 60000) {
     : fallbackMs;
 }
 
-function detectedImageMime(base64, declaredMime = '') {
-  if (/^iVBOR/i.test(base64)) return 'image/png';
-  if (/^\/9j\//i.test(base64)) return 'image/jpeg';
-  if (/^R0lGOD/i.test(base64)) return 'image/gif';
-  if (/^UklGR/i.test(base64)) return 'image/webp';
-  return /^image\//i.test(declaredMime) ? declaredMime.toLowerCase() : 'image/png';
-}
-
-async function imageToInlineData(image) {
-  const match = String(image?.src || '').match(/^data:(image\/[\w.+-]+)(;base64)?,([\s\S]*)$/i);
-  if (match) {
-    const data = match[2]
-      ? match[3].replace(/\s+/g, '')
-      : Buffer.from(decodeURIComponent(match[3]), 'utf8').toString('base64');
-    return { mimeType: detectedImageMime(data, match[1]), data };
-  }
-  const response = await fetch(image.src);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const buffer = Buffer.from(await response.arrayBuffer());
-  return {
-    mimeType: detectedImageMime(buffer.toString('base64'), response.headers.get('content-type') || ''),
-    data: buffer.toString('base64')
-  };
-}
-
 async function geminiImageParts(questions) {
-  const parts = [];
-  const failures = [];
-  let totalBytes = 0;
-  for (const question of questions) {
-    for (let index = 0; index < (question.images || []).length; index++) {
-      try {
-        const inlineData = await imageToInlineData(question.images[index]);
-        const estimatedBytes = Math.floor(inlineData.data.length * 0.75);
-        if (estimatedBytes > 7 * 1024 * 1024) throw new Error('ảnh lớn hơn 7 MB');
-        if (totalBytes + estimatedBytes > 18 * 1024 * 1024) throw new Error('tổng ảnh vượt 18 MB');
-        totalBytes += estimatedBytes;
-        const labels = (question.choices || []).filter(choice => (choice.images || []).some(image => image.src === question.images[index].src)).map(choice => choice.label);
-        parts.push({ text: `Ảnh ${index + 1} của CÂU ${question.number}${labels.length ? `, phương án ${labels.join(', ')}` : ', đề bài'}:` });
-        parts.push({ inlineData });
-      } catch (error) {
-        failures.push(`câu ${question.number}, ảnh ${index + 1}: ${error.message}`);
-      }
-    }
-  }
-  return { parts, failures, imageCount: parts.filter(part => part.inlineData).length };
+  return geminiClient.prepareGeminiImageParts(questions, 1000);
 }
 
 async function callGemini(keys, models, prompt, questions = []) {
@@ -826,7 +664,7 @@ async function enterTest(page) {
 }
 
 async function collectDomQuestion(page) {
-  await page.addScriptTag({ content: MATH_SOURCE });
+  for (const source of MATH_SCRIPTS) await page.addScriptTag({ content: source });
   return page.evaluate(() => {
     const math = window.OnluyenMath;
     const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
@@ -951,8 +789,9 @@ async function installContentDriver(page, rawQuestions) {
       }
     };
   });
-  await page.addScriptTag({ content: MATH_SOURCE });
-  await page.addScriptTag({ content: CONTENT_SOURCE });
+  for (const source of DRIVER_SCRIPTS) {
+    await page.addScriptTag({ content: source });
+  }
   if (rawQuestions?.length) {
     await page.evaluate(questions => {
       window.postMessage({ type: 'ONLUYEN_RAW_TEST_DATA', payload: { questions } }, '*');
@@ -975,10 +814,10 @@ async function prepareExam(page) {
   return prepared;
 }
 
-async function runAnswers(page, answers, totalQuestions) {
-  const loaded = await sendToContent(page, { action: 'OL_LOAD_DATABASE', json: answers });
+async function runAnswers(page, answers, totalQuestions, strict = true) {
+  const loaded = await sendToContent(page, { action: 'OL_LOAD_DATABASE', json: answers, strict });
   if (!loaded?.ok || loaded.count !== totalQuestions) throw Object.assign(new Error(loaded?.error || `Chỉ nạp được ${loaded?.count || 0}/${totalQuestions} đáp án.`), { report: loaded?.report });
-  await sendToContent(page, { action: 'OL_START_BOT' });
+  await sendToContent(page, { action: 'OL_START_BOT', strict });
   await page.waitForFunction(() => {
     if (window.__BOT_RUNNING__) return false;
     return window.__CLI_RUNTIME_MESSAGES__.some(message => message.action === 'BOT_DONE' || message.action === 'BOT_ERROR');

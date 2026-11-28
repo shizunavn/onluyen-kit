@@ -27,7 +27,18 @@
         "https://app.onluyen.vn/*"
       ],
       "js": [
+        "core/dom-utils.js",
+        "core/content-extract.js",
+        "core/matcher.js",
+        "core/prompt-builder.js",
+        "core/gemini-client.js",
         "math-content.js",
+        "adapters/mathplay.js",
+        "adapters/step-school.js",
+        "adapters/docx.js",
+        "adapters/practice.js",
+        "adapters/history.js",
+        "adapters/registry.js",
         "content.js"
       ],
       "run_at": "document_start"

@@ -1,0 +1,292 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const puppeteer = require('puppeteer');
+
+const domUtils = require('../core/dom-utils');
+const extract = require('../core/content-extract');
+const matcher = require('../core/matcher');
+const promptBuilder = require('../core/prompt-builder');
+const math = require('../math-content');
+const { loadDriverInPage } = require('./helpers/load-driver');
+
+function chromeExecutable() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+  ].filter(Boolean);
+  return candidates.find(candidate => fs.existsSync(candidate));
+}
+
+// 1. Physics corpus (LaTeX + Unicode + MathML)
+const physicsCases = [
+  String.raw`$R \approx 10\;\Omega$, $C = 5\;\mu\text{F}$`,
+  String.raw`$\vec{F}_1 \perp \vec{F}_2$, $d_1 \parallel d_2$, $\widehat{ABC} = 30^\circ\text{C}$`,
+  String.raw`$\displaystyle \color{red}{a \propto \frac{1}{r^2}} \sim 2\times 10^3\;\si{m/s^2}$`,
+  String.raw`$\cancel{x} + \binom{5}{2} \equiv 10 \angle 45^\circ$`,
+  '<math><mmultiscripts><mi>U</mi><none/><none/><mprescripts/><mn>92</mn><mn>235</mn></mmultiscripts></math>',
+  'µF và Ω và ℃ và 2⋅10³'
+];
+for (const expr of physicsCases) {
+  const can = math.canonicalize(expr);
+  assert.equal(can.status, 'ok', `Physics expression must canonicalize cleanly: ${expr} (${can.reason})`);
+  assert.equal(math.toPromptContent(expr).ok, true);
+}
+assert.equal(math.compare('$5\\,\\mu\\text{F}$', '$5\\;\\mu\\text{F}$').status, 'equal');
+assert.equal(math.softCompare('5 µF', '$5\\;\\mu\\text{F}$').status, 'equal');
+assert.equal(math.softCompare('$0,5\\text{ m/s}$', '$0.5$ m/s').status, 'equal');
+assert.equal(math.softCompare('$2\\times 10^3$', '$2\\cdot 10^3$').status, 'equal');
+assert.equal(math.softCompare('$0,5$', '$0,6$').status, 'different');
+
+// 2. English prose safety (no false-positive math parsing crashes)
+const englishProse = [
+  'Choose a/an or the for the blank ______.',
+  'He/she/it can use and/or logic in day-by-day tasks.',
+  'A well-known author paid $100 on 18/12/2021 (24/7 support).',
+  '1) his/her book  2) up-to-date guide  3) hard-work'
+];
+for (const line of englishProse) {
+  const can = math.canonicalize(line);
+  assert.equal(can.status, 'ok', `English prose must not fail math parsing: ${line} (${can.reason})`);
+  const promptOut = math.toPromptContent(line);
+  assert.equal(promptOut.ok, true);
+  assert.deepEqual(promptOut.diagnostics, [], `No parser warnings on English prose: ${line}`);
+}
+
+// 3. Identity-First + Soft Cross-Check + Wrapper JSON + Implicit Snapshot
+const physQuestion = {
+  number: 1,
+  sourceId: 'phys-1',
+  answerType: 'MCQ',
+  prompt: 'Tính gia tốc trọng trường.',
+  choices: [
+    { label: 'A', idOption: 'opt-a', text: '$g \\approx 9.8\\;\\text{m/s}^2$' },
+    { label: 'B', idOption: 'opt-b', text: '$g \\approx 10\\;\\text{m/s}^2$' },
+    { label: 'C', idOption: 'opt-c', text: '$g \\approx 8.5\\;\\text{m/s}^2$' },
+    { label: 'D', idOption: 'opt-d', text: '<math><menclose notation="box"><mn>12</mn></menclose></math>' }
+  ]
+};
+const physSnapId = 'snap-phys-001';
+const physSig = math.signature([physQuestion]);
+
+// 3a. Compact wrapper JSON { snapshot_id, answers } without noi_dung_dap_an
+const wrappedPayload = promptBuilder.parseJsonAnswerPayload(JSON.stringify({
+  snapshot_id: physSnapId,
+  answers: [{ cau: 1, id: 'phys-1', loai: 'MCQ', dap_an: 'B' }]
+}));
+const wrappedVal = math.validateExam([physQuestion], wrappedPayload, {
+  snapshotId: physSnapId,
+  snapshotSignature: physSig,
+  mode: 'bestEffort'
+});
+assert.equal(wrappedVal.ok, true);
+assert.equal(wrappedVal.mappings[0].answer, 'B');
+
+// 3b. AI omits snapshot_id on same tab with allowImplicitSnapshot: true
+const implicitVal = math.validateExam([physQuestion], [{ cau: 1, id: 'phys-1', loai: 'MCQ', dap_an: 'A' }], {
+  snapshotId: physSnapId,
+  snapshotSignature: physSig,
+  allowImplicitSnapshot: true,
+  mode: 'bestEffort'
+});
+assert.equal(implicitVal.ok, true);
+assert.equal(implicitVal.mappings[0].answer, 'A');
+
+// 3c. AI supplies a WRONG snapshot_id -> still rejected!
+const wrongSnapVal = math.validateExam([physQuestion], [{ cau: 1, id: 'phys-1', loai: 'MCQ', dap_an: 'A', snapshot_id: 'wrong-snap' }], {
+  snapshotId: physSnapId,
+  snapshotSignature: physSig,
+  allowImplicitSnapshot: true,
+  mode: 'bestEffort'
+});
+assert.equal(wrongSnapVal.ok, false);
+assert.equal(wrongSnapVal.mappings.length, 0);
+
+// 3d. AI includes unknown LaTeX in noi_dung_dap_an on valid snapshot -> accepted with warning in bestEffort
+const weirdLatexVal = math.validateExam([physQuestion], [{
+  cau: 1,
+  id: 'phys-1',
+  loai: 'MCQ',
+  dap_an: 'A',
+  snapshot_id: physSnapId,
+  noi_dung_dap_an: String.raw`\weirdmacro{9.8} m/s^2`
+}], {
+  snapshotId: physSnapId,
+  snapshotSignature: physSig,
+  mode: 'bestEffort'
+});
+assert.equal(weirdLatexVal.ok, true);
+assert.equal(weirdLatexVal.mappings[0].answer, 'A');
+assert.ok(weirdLatexVal.warnings.length >= 1);
+
+// 3e. AI puts dap_an: "B" but copies C's exact content -> Soft Cross-Check catches ID_CONFLICT!
+const contradictionVal = math.validateExam([physQuestion], [{
+  cau: 1,
+  id: 'phys-1',
+  loai: 'MCQ',
+  dap_an: 'B',
+  snapshot_id: physSnapId,
+  noi_dung_dap_an: '$g \\approx 8.5\\;\\text{m/s}^2$'
+}], {
+  snapshotId: physSnapId,
+  snapshotSignature: physSig,
+  mode: 'bestEffort'
+});
+assert.equal(contradictionVal.ok, false);
+assert.equal(contradictionVal.issues[0].code, 'ID_CONFLICT');
+
+// 4. Shuffled Safe Similarity fallback (no snapshot, unsupported syntax)
+const simChoices = [
+  { label: 'A', text: '<math><menclose notation="circle"><mi>alpha</mi><mo>+</mo><mi>beta</mi><mo>+</mo><mn>5</mn></menclose></math>' },
+  { label: 'B', text: '<math><menclose notation="circle"><mi>gamma</mi><mo>+</mo><mi>delta</mi><mo>+</mo><mn>9</mn></menclose></math>' }
+];
+const simMatch = matcher.verifyChoice(simChoices, 'alpha + beta + 5', null, null, { snapshotValid: false });
+assert.equal(simMatch.status, 'equal');
+assert.equal(simMatch.choice, simChoices[0]);
+assert.equal(simMatch.code, 'FUZZY_MATCH');
+
+const closeChoices = [
+  { label: 'A', text: '<math><menclose notation="circle"><mi>x</mi><mo>+</mo><mn>1</mn></menclose></math>' },
+  { label: 'B', text: '<math><menclose notation="circle"><mi>x</mi><mo>-</mo><mn>1</mn></menclose></math>' }
+];
+const closeSkip = matcher.verifyChoice(closeChoices, 'x + 1', null, null, { snapshotValid: false });
+assert.notEqual(closeSkip.status, 'equal', 'Never guess when two choices have opposite signs or too close');
+
+// 5 & 6. Async checks: waitForConditionQuiet reset, DebugLogger queue, Best-Effort Puppeteer run
+(async () => {
+  // 5a. waitForConditionQuiet must reset confirmedAt when predicate flickers false
+  let ticks = 0;
+  const flickerVal = await domUtils.waitForConditionQuiet(() => {
+    ticks++;
+    if (ticks === 1 || ticks === 2) return 'btn';
+    if (ticks === 3) return null; // flicker false -> must reset timer!
+    return 'btn';
+  }, { quietMs: 180, timeoutMs: 2000, intervalMs: 30 });
+  assert.equal(flickerVal, 'btn');
+  assert.ok(ticks >= 6, `waitForConditionQuiet must re-stabilize after flicker (ticks=${ticks})`);
+
+  // 5b. createDebugLogger must keep all 50 rapid synchronous logs
+  const memStore = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: (keys, cb) => setTimeout(() => cb({ ...memStore }), 5),
+        set: (obj, cb) => setTimeout(() => { Object.assign(memStore, obj); if (cb) cb(); }, 5)
+      }
+    }
+  };
+  const logger = domUtils.createDebugLogger('test_debug_log', 400);
+  await logger.begin(50);
+  for (let i = 1; i <= 50; i++) logger.log(`line-${i}`);
+  const loggedText = await logger.read();
+  const lines = loggedText.split('\n').filter(Boolean);
+  assert.equal(lines.length, 51, `Expected 51 debug lines (begin + 50), got ${lines.length}`);
+  assert.match(lines[50], /line-50$/);
+  delete globalThis.chrome;
+
+  // 6. Best-Effort end-to-end in Puppeteer (5-question exam: Q2 missing, Q4 refuses click)
+  const executablePath = chromeExecutable();
+  assert.ok(executablePath, 'Chrome/Edge required for resilience test');
+  const browser = await puppeteer.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', req => req.respond({ status: 200, contentType: 'text/html', body: '<html></html>' }));
+    await page.goto('https://app.onluyen.vn/school/test/step/resilience-5');
+    await page.setContent(`
+      <div class="answer-sheet">
+        ${[1, 2, 3, 4, 5].map(n => `<button class="option">${n}</button>`).join('')}
+      </div>
+      <div id="test-step-question"><div class="question-container"></div></div>
+    `);
+    await page.evaluate(() => {
+      window.__messages = [];
+      window.__store = {};
+      window.__answered = [];
+      window.__render = n => {
+        const root = document.querySelector('.question-container');
+        root.innerHTML = `
+          <div class="question-info"><div class="num">Câu: ${n} <span>#${5000 + n}</span></div></div>
+          <div class="question-name">Câu hỏi Vật lý ${n}: chọn $a/b$ và $\\approx ${n}\\;\\Omega$.</div>
+          <div class="question-option"><span class="question-option-label">A</span><div class="question-option-content">$${n}\\;\\Omega$</div><input type="checkbox"></div>
+          <div class="question-option"><span class="question-option-label">B</span><div class="question-option-content">$${n + 10}\\;\\Omega$</div><input type="checkbox"></div>
+          <div class="submit-bar"><button>BỎ QUA</button></div>
+        `;
+        const btn = root.querySelector('.submit-bar button');
+        root.querySelectorAll('.question-option').forEach(opt => opt.addEventListener('click', () => {
+          if (n === 4) return; // Q4 intentionally fails to register click
+          root.querySelectorAll('input').forEach(inp => { inp.checked = false; });
+          opt.querySelector('input').checked = true;
+          btn.innerText = 'TRẢ LỜI';
+        }));
+        btn.addEventListener('click', () => {
+          if (btn.innerText.trim() !== 'TRẢ LỜI') return;
+          window.__answered.push(n);
+          document.querySelectorAll('.answer-sheet .option')[n - 1].classList.add('done');
+          if (n < 5) window.__render(n + 1);
+          else btn.innerText = 'KẾT THÚC';
+        });
+      };
+      document.querySelectorAll('.answer-sheet .option').forEach(b => b.addEventListener('click', () => window.__render(Number(b.innerText))));
+      window.__render(1);
+      Element.prototype.scrollIntoView = () => {};
+      window.chrome = {
+        runtime: {
+          getURL: () => 'data:text/javascript,',
+          getManifest: () => ({ version: 'test' }),
+          onMessage: { addListener: fn => { window.__listener = fn; } },
+          sendMessage: async msg => { window.__messages.push(msg); }
+        },
+        storage: {
+          local: {
+            get: (_k, cb) => cb(window.__store),
+            set: (val, cb) => { Object.assign(window.__store, val); if (cb) cb(); }
+          }
+        }
+      };
+    });
+    await loadDriverInPage(page);
+
+    const send = msg => page.evaluate(p => new Promise(resolve => window.__listener(p, {}, resolve)), msg);
+
+    // Build prompt first so active same-tab implicit snapshot is created
+    const promptRes = await send({ action: 'OL_GET_AI_PROMPT' });
+    assert.equal(promptRes.ok, true, promptRes.error);
+    assert.equal(promptRes.count, 5);
+
+    // Paste JSON WITHOUT snapshot_id and MISSING Q2! (Best-Effort default mode)
+    const partialAnswers = [
+      { cau: 1, id: '5001', loai: 'MCQ', dap_an: 'A' },
+      { cau: 3, id: '5003', loai: 'MCQ', dap_an: 'A' },
+      { cau: 4, id: '5004', loai: 'MCQ', dap_an: 'A' },
+      { cau: 5, id: '5005', loai: 'MCQ', dap_an: 'A' }
+    ];
+    const startRes = await send({ action: 'OL_START_BOT', json: JSON.stringify(partialAnswers) });
+    assert.equal(startRes.ok, true, startRes.error);
+    assert.equal(startRes.partial, true);
+    assert.deepEqual(startRes.skipped.map(s => s.number), [2]);
+
+    await page.waitForFunction(() => !window.__BOT_RUNNING__, { timeout: 15000 });
+    const doneMsg = await page.evaluate(() => window.__messages.find(m => m.action === 'BOT_DONE'));
+    const errMsgs = await page.evaluate(() => window.__messages.filter(m => m.action === 'BOT_ERROR'));
+    assert.deepEqual(errMsgs, [], 'Best-Effort must not abort with BOT_ERROR on per-question failures');
+    assert.ok(doneMsg, 'Must emit BOT_DONE');
+    assert.equal(doneMsg.completed, 3, 'Q1, Q3, Q5 must all complete despite Q2 missing and Q4 click failure');
+    assert.deepEqual(await page.evaluate(() => window.__answered), [1, 3, 5]);
+    assert.deepEqual(doneMsg.skipped.map(s => s.number), [2]);
+    assert.deepEqual(doneMsg.failed.map(f => f.number), [4]);
+    assert.match(doneMsg.text, /3\/5/);
+    assert.match(doneMsg.text, /Câu 2/);
+    assert.match(doneMsg.text, /Câu 4/);
+
+    await page.close();
+  } finally {
+    await browser.close();
+  }
+  console.log('OK: physics symbols, English prose, identity-first soft check, implicit snapshot, Best-Effort isolation, timing & debug logger passed!');
+})().catch(err => {
+  console.error(err);
+  process.exitCode = 1;
+});

@@ -1,0 +1,629 @@
+(function (root, factory) {
+  const mod = factory(root);
+  if (typeof module === 'object' && module.exports) module.exports = mod;
+  else {
+    root.OnluyenKit = root.OnluyenKit || {};
+    root.OnluyenKit.adapters = root.OnluyenKit.adapters || {};
+    root.OnluyenKit.adapters.stepSchool = mod;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
+  'use strict';
+
+  const domUtils = typeof require === 'function'
+    ? require('../core/dom-utils')
+    : root.OnluyenKit?.domUtils;
+  const extract = typeof require === 'function'
+    ? require('../core/content-extract')
+    : root.OnluyenKit?.contentExtract;
+  const matcher = typeof require === 'function'
+    ? require('../core/matcher')
+    : root.OnluyenKit?.matcher;
+  const mathplay = typeof require === 'function'
+    ? require('./mathplay')
+    : root.OnluyenKit?.adapters?.mathplay;
+
+  function matches() {
+    return true;
+  }
+
+  function questionNavigationOptions() {
+    return [...document.querySelectorAll('.answer-sheet .option, app-sidebar-school-test .option')]
+      .filter(domUtils.isVisible)
+      .filter(el => /^[1-9]\d*$/.test(domUtils.cleanText(el.innerText)));
+  }
+
+  function sidebarQuestionNumbers() {
+    return [...new Set(questionNavigationOptions().map(el => Number(domUtils.cleanText(el.innerText))))]
+      .sort((a, b) => a - b);
+  }
+
+  function findSidebarButtonForQuestion(qNumber) {
+    return questionNavigationOptions().find(el => domUtils.cleanText(el.innerText) === String(qNumber)) || null;
+  }
+
+  function hasAnswerSheet() {
+    return questionNavigationOptions().length > 0;
+  }
+
+  function questionRecordedState(number) {
+    const option = findSidebarButtonForQuestion(number);
+    return option ? option.classList.contains('done') : null;
+  }
+
+  function getCurrentQuestionRoot() {
+    const visibleContainer = [...document.querySelectorAll([
+      '#test-step-question .question-container',
+      'app-practice-step-question-option',
+      'app-practice-step-question-true-false',
+      'app-practice-step-data-question-nonresult',
+      'app-practice-step-question-judge'
+    ].join(','))].find(domUtils.isVisible);
+    const rootEl = visibleContainer
+      || document.querySelector('#test-step-question')
+      || document.querySelector('.question-container')
+      || document;
+    if (rootEl !== document && !rootEl.querySelector('.submit-bar')) {
+      const scope = rootEl.parentElement?.closest('#test-step-question, .question-container');
+      if (scope?.querySelector('.submit-bar')) return scope;
+    }
+    return rootEl;
+  }
+
+  function questionSourceId(rootEl) {
+    if (!rootEl) return null;
+    const identityText = domUtils.cleanText([
+      rootEl.querySelector('.question-header')?.innerText,
+      rootEl.querySelector('.question-info .num')?.innerText,
+      rootEl.querySelector('.question-id')?.innerText
+    ].join(' '));
+    return identityText.match(/#\s*([\w-]+)/)?.[1] || null;
+  }
+
+  function currentQuestionNumber() {
+    const rootEl = getCurrentQuestionRoot();
+    const numberText = domUtils.cleanText(rootEl.querySelector('.question-info .num, .question-header .num')?.innerText);
+    return Number(numberText.match(/Câu\s*:?\s*(\d+)/i)?.[1] || numberText.match(/\d+/)?.[0]) || null;
+  }
+
+  function currentQuestionSourceId() {
+    return questionSourceId(getCurrentQuestionRoot());
+  }
+
+  function currentQuestionIdentity() {
+    const rootEl = getCurrentQuestionRoot();
+    return domUtils.cleanText([
+      rootEl.querySelector('.question-info .num, .question-header .num')?.innerText,
+      rootEl.querySelector('.question-id')?.innerText,
+      rootEl.querySelector('.question-name')?.innerText
+    ].join('|'));
+  }
+
+  function currentQuestionMatches(expectedNumber) {
+    const currentNumber = currentQuestionNumber();
+    if (currentNumber !== null) return currentNumber === expectedNumber;
+    const currentId = currentQuestionSourceId();
+    return !!currentId && !!window.__ONLUYEN_DATABASE_BY_ID__?.get(currentId);
+  }
+
+  function extractVisibleQuestions() {
+    const roots = [...document.querySelectorAll([
+      '#test-step-question .question-container',
+      'app-practice-step-question-option',
+      'app-practice-step-question-true-false',
+      'app-practice-step-data-question-nonresult',
+      'app-practice-step-question-judge'
+    ].join(','))];
+
+    return roots
+      .filter(domUtils.isVisible)
+      .map((rootEl, index) => {
+        const numberText = domUtils.cleanText(rootEl.querySelector('.question-info .num, .question-header .num')?.innerText);
+        const questionPrompt = extract.text(rootEl.querySelector('.question-name'));
+        const materialPrompt = extract.text(rootEl.querySelector('.question-text'));
+        const prompt = materialPrompt && !questionPrompt.includes(materialPrompt)
+          ? domUtils.cleanText(`[Đoạn tư liệu: ${materialPrompt}]\n${questionPrompt}`)
+          : questionPrompt || materialPrompt;
+        const regularChoices = [...rootEl.querySelectorAll('.question-option, .select-item')].map((choice, choiceIndex) => ({
+          label: (domUtils.cleanText(choice.querySelector('.question-option-label, .number-item')?.innerText) || String.fromCharCode(65 + choiceIndex)).toUpperCase(),
+          text: extract.text(choice.querySelector('.question-option-content') || choice.querySelector('label')),
+          math_content: extract.metadata(choice.querySelector('.question-option-content') || choice.querySelector('label')),
+          idOption: choice.dataset.idOption,
+          images: domUtils.choiceImages(choice)
+        }));
+        const trueFalseChoices = [...rootEl.querySelectorAll('.child-content')]
+          .filter(row => row.querySelector('.true-false input[type="radio"]'))
+          .map((row, rowIndex) => {
+            const rawLabel = domUtils.cleanText(row.querySelector('.option-char')?.innerText);
+            const label = rawLabel.match(/([a-z])\s*[).:\]]?/i)?.[1]?.toLowerCase()
+              || String.fromCharCode(97 + rowIndex);
+            const optionText = row.querySelector('.option-text');
+            const sourceEl = optionText?.querySelector('.fadein') || optionText;
+            return { label, text: extract.text(sourceEl), math_content: extract.metadata(sourceEl) };
+          });
+        const shortInput = rootEl.querySelector('.answer-input input[type="text"], input.can-resize-second');
+        const answerType = trueFalseChoices.length ? 'TF' : shortInput ? 'SHORT' : 'MCQ';
+        const choices = trueFalseChoices.length ? trueFalseChoices : regularChoices;
+        const number = Number(numberText.match(/Câu\s*:?\s*(\d+)/i)?.[1] || numberText.match(/\d+/)?.[0]) || index + 1;
+        const questionIdText = domUtils.cleanText(rootEl.querySelector('.question-id')?.innerText);
+        const sourceId = numberText.match(/#(\d+)/)?.[1] || questionIdText.match(/#?(\d+)/)?.[1] || null;
+        const fullText = domUtils.cleanText([
+          prompt,
+          ...choices.map(choice => `${choice.label}${answerType === 'TF' ? ')' : '.'} ${choice.text}`)
+        ].join('\n'));
+        const images = domUtils.imagesFromRoot(rootEl);
+        return {
+          number,
+          sourceId,
+          answerType,
+          prompt,
+          choices,
+          images,
+          text: fullText,
+          origin: 'dom',
+          math_content: {
+            version: 1,
+            question: materialPrompt
+              ? extract.combine('[Đoạn tư liệu:', rootEl.querySelector('.question-text'), ']', rootEl.querySelector('.question-name'))
+              : extract.metadata(rootEl.querySelector('.question-name') || rootEl.querySelector('.question-text'))
+          }
+        };
+      })
+      .filter(question => question.number);
+  }
+
+  function mcqOptionElements(rootEl) {
+    if (rootEl?.matches?.('.sections > .question[id]')) {
+      return [...rootEl.querySelectorAll('app-docx-question-multiple-choice .options > .option')].filter(domUtils.isVisible);
+    }
+    return [...(rootEl || document).querySelectorAll('.question-option, .select-item')].filter(domUtils.isVisible);
+  }
+
+  function mcqOptionLabel(option, fallbackIndex = 0) {
+    const letter = text => domUtils.cleanText(text).match(/[A-D]/i)?.[0];
+    const explicit = letter(option?.querySelector('.question-option-label')?.innerText)
+      || letter(option?.querySelector('.number-item')?.innerText)
+      || letter(option?.querySelector('.item-answer')?.innerText);
+    if (explicit) return explicit.toUpperCase();
+    const numericValue = Number(option?.querySelector('input[type="radio"]')?.value);
+    if (numericValue >= 1 && numericValue <= 4) return String.fromCharCode(64 + numericValue);
+    return String.fromCharCode(65 + fallbackIndex);
+  }
+
+  function optionAnswerText(option) {
+    return extract.text(
+      option?.querySelector('.question-option-content')
+      || option?.querySelector('.option-content')
+      || option?.querySelector('label')
+      || option
+    );
+  }
+
+  function currentMcqChoices(rootEl) {
+    return mcqOptionElements(rootEl).map((element, i) => ({
+      label: mcqOptionLabel(element, i),
+      text: optionAnswerText(element),
+      element,
+      idOption: element.dataset.idOption,
+      images: domUtils.choiceImages(element),
+      math_content: extract.metadata(
+        element.querySelector('.question-option-content')
+        || element.querySelector('.option-content')
+        || element.querySelector('label')
+        || element
+      )
+    }));
+  }
+
+  function verifiedLiveMcqChoice(choices, answerEntry, validation) {
+    const mapping = validation?.mappings?.find(item => item.question.number === answerEntry.q);
+    if (!mapping?.choice) return null;
+    const expected = mapping.choice;
+    const matchesList = choices.filter(choice => choice.label === expected.label
+      && (expected.idOption == null || choice.idOption == null
+        || mathplay.mathPlayChoiceId(choice.element) === String(expected.idOption)
+        || String(choice.idOption) === String(expected.idOption))
+      && matcher.sourceFingerprint(choice.math_content || choice.text)
+        === matcher.sourceFingerprint(expected.math_content || expected.text));
+    return matchesList.length === 1 ? matchesList[0] : null;
+  }
+
+  function getTrueFalseRows(rootEl) {
+    const hasTrueFalseRadio = row => row.querySelector(
+      '.true-false input[type="radio"], input[type="radio"][value="true"], input[type="radio"][value="false"]'
+    );
+    const childRows = [...rootEl.querySelectorAll('.child-content')].filter(hasTrueFalseRadio);
+    if (childRows.length) return childRows;
+    const tableRows = [...rootEl.querySelectorAll('tr')].filter(hasTrueFalseRadio);
+    if (tableRows.length) return tableRows;
+    return [...rootEl.querySelectorAll('.true-false')].filter(hasTrueFalseRadio);
+  }
+
+  function trueFalseAnswerPlan(rootEl, answerEntry, qNum) {
+    const rows = getTrueFalseRows(rootEl);
+    const rowsByKey = new Map(rows.map((row, index) => [
+      domUtils.normalizeSubQuestionKey(row.querySelector('.option-char')?.innerText, index),
+      row
+    ]));
+    const entries = Object.entries(answerEntry.answer || {});
+    if (!entries.length || entries.length !== rows.length) throw new Error(`Câu ${qNum}: thiếu nội dung các ý Đúng/Sai.`);
+    const planned = [], used = new Set();
+    for (let index = 0; index < entries.length; index++) {
+      const [key, value] = entries[index];
+      const saved = answerEntry.statementContents?.[key] || answerEntry.choiceTexts?.[key];
+      const row = rowsByKey.get(domUtils.normalizeSubQuestionKey(key, index));
+      const current = row && extract.metadata(row.querySelector('.option-text .fadein') || row.querySelector('.option-text'));
+      const candidates = row && (!saved || matcher.sourceFingerprint(saved) === matcher.sourceFingerprint(current)) ? [row] : [];
+      if (candidates.length !== 1 || !candidates[0] || used.has(candidates[0])) {
+        throw new Error(`Câu ${qNum}, ý ${key}: không khớp duy nhất công thức Đúng/Sai.`);
+      }
+      const expected = domUtils.truthValue(value);
+      const radio = [...candidates[0].querySelectorAll('input[type="radio"]')].find(input => domUtils.truthValue(input.value) === expected);
+      if (expected === null || !radio) throw new Error(`Câu ${qNum}, ý ${key}: thiếu lựa chọn Đúng/Sai.`);
+      used.add(candidates[0]);
+      planned.push(radio);
+    }
+    return planned;
+  }
+
+  function recordedMcqAnswerMatches(rootEl, answerEntry, validation) {
+    const choices = currentMcqChoices(rootEl);
+    const result = verifiedLiveMcqChoice(choices, answerEntry, validation);
+    const selected = choices.filter(choice => mathplay.isMcqOptionSelected(choice.element));
+    return !!result && selected.length === 1 && selected[0] === result;
+  }
+
+  function recordedAnswerMatches(rootEl, answerEntry, validation) {
+    if (String(answerEntry.type || '').toUpperCase() === 'SHORT' || mathplay.shortAnswerInput(rootEl)) {
+      return mathplay.shortAnswerMatches(rootEl, answerEntry);
+    }
+    if (answerEntry.answer && typeof answerEntry.answer === 'object') {
+      try {
+        const planned = trueFalseAnswerPlan(rootEl, answerEntry, currentQuestionNumber());
+        return planned.length > 0 && planned.every(radio => radio.checked
+          && [...radio.closest('.child-content, tr, .true-false').querySelectorAll('input[type="radio"]')].filter(input => input.checked).length === 1);
+      } catch (_error) {
+        return false;
+      }
+    }
+    return typeof answerEntry.answer === 'string' && recordedMcqAnswerMatches(rootEl, answerEntry, validation);
+  }
+
+  function findAnswerButton(includeDisabled = false) {
+    const rootEl = getCurrentQuestionRoot();
+    return [...rootEl.querySelectorAll('.submit-bar button, button')]
+      .filter(domUtils.isVisible)
+      .find(button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && (includeDisabled || !button.disabled)) || null;
+  }
+
+  function findSkipButton(includeDisabled = false) {
+    return [...getCurrentQuestionRoot().querySelectorAll('.submit-bar button, button')]
+      .filter(domUtils.isVisible)
+      .find(button => /^bỏ qua$/i.test(domUtils.cleanText(button.innerText)) && (includeDisabled || !button.disabled)) || null;
+  }
+
+  function findCompletionButton(answerEntry, validation) {
+    const root = getCurrentQuestionRoot();
+    if (!recordedAnswerMatches(root, answerEntry, validation)) return null;
+    const answerButton = findAnswerButton();
+    if (answerButton) return answerButton;
+    const input = mathplay.shortAnswerInput(root);
+    if (String(answerEntry.type || '').toUpperCase() === 'SHORT' || input) {
+      if (questionRecordedState(currentQuestionNumber()) !== true) return null;
+      if (input && mathplay.wasEditedWhileDone(input)) return null;
+    }
+    return findSkipButton();
+  }
+
+  function isFinalAnswerRecorded() {
+    const rootEl = getCurrentQuestionRoot();
+    return [...rootEl.querySelectorAll('.submit-bar button, button')]
+      .filter(domUtils.isVisible)
+      .some(button => /^(kết thúc|hoàn thành|finish)$/i.test(domUtils.cleanText(button.innerText)));
+  }
+
+  function inExamFlow() {
+    return hasAnswerSheet() || !!findAnswerButton() || !!findSkipButton();
+  }
+
+  function answerButtonConsumed() {
+    return !findAnswerButton();
+  }
+
+  function selectionDebugSummary(rootEl, answerEntry) {
+    const shortInput = mathplay.shortAnswerInput(rootEl);
+    if (shortInput) {
+      return [
+        `câu=${currentQuestionNumber()}/${answerEntry.q} id=${currentQuestionSourceId() || 'không'}`,
+        `loại=SHORT cần=${domUtils.cleanText(answerEntry.answer)}`,
+        `ô nhập=giá trị ${domUtils.cleanText(shortInput.value) || 'trống'}`,
+        `nút=${[...rootEl.querySelectorAll('button')].filter(domUtils.isVisible).map(b => domUtils.cleanText(b.innerText)).filter(Boolean).join(' | ') || 'không có'}`
+      ].join('; ');
+    }
+    const options = mcqOptionElements(rootEl);
+    const selected = options
+      .map((option, index) => mathplay.isMcqOptionSelected(option) ? mcqOptionLabel(option, index) : null)
+      .filter(Boolean)
+      .join(',') || 'không có';
+    const template = rootEl.querySelector('app-test-school-question-mathplay, .select-item') ? 'MathPlay' : 'regular';
+    const buttons = [...rootEl.querySelectorAll('button')]
+      .filter(domUtils.isVisible)
+      .map(b => domUtils.cleanText(b.innerText))
+      .filter(Boolean)
+      .join(' | ') || 'không có';
+    const renderedOptions = options
+      .map((option, index) => `${mcqOptionLabel(option, index)}:${optionAnswerText(option)}`)
+      .join(' | ')
+      .slice(0, 500);
+    const originalText = domUtils.cleanText(answerEntry.originalAnswerText);
+    const mappedText = domUtils.cleanText(answerEntry.answerText);
+    const expected = originalText && originalText !== mappedText ? `${mappedText}; gốc=${originalText}` : mappedText;
+    return [
+      `câu=${currentQuestionNumber()}/${answerEntry.q} id=${currentQuestionSourceId() || 'không'}`,
+      `loại=${answerEntry.type || 'MCQ'} cần=${domUtils.cleanText(answerEntry.answer)}`,
+      `ô nhập=không`,
+      `mẫu=${template} lựa chọn=${options.length} (${expected.slice(0, 120)})`,
+      `hiển thị=${renderedOptions || 'không có'}`,
+      `đang chọn=${selected}`,
+      `nút=${buttons}`
+    ].join('; ');
+  }
+
+  async function waitForQuestionReady(expectedNumber, isActive, timeoutMs = 5000) {
+    return domUtils.waitForCondition(() => {
+      if (!currentQuestionMatches(expectedNumber)) return false;
+      const rootEl = getCurrentQuestionRoot();
+      const formulaElements = [...rootEl.querySelectorAll('.question-option-content, .select-item label, .option-text .fadein')];
+      if (formulaElements.some(element => !matcher.toPromptContent(extract.metadata(element)).ok && !domUtils.choiceImages(element).length)) {
+        return false;
+      }
+      return [...rootEl.querySelectorAll('.question-option, .select-item, .true-false, .answer-input input[type="text"], input.can-resize-second')].some(domUtils.isVisible);
+    }, timeoutMs, 80, isActive);
+  }
+
+  async function collectAllQuestions(ctx) {
+    const expected = ctx.expectedTotal;
+    const sidebarNumbers = sidebarQuestionNumbers();
+    if (expected > ctx.apiQuestions.length && !sidebarNumbers.length) {
+      throw new Error('Không thể đọc trước toàn bộ đề: API thiếu câu và trang không có thanh điều hướng.');
+    }
+    const targets = sidebarNumbers.length ? sidebarNumbers : ctx.apiQuestions.map(q => q.number);
+    const originalNumber = currentQuestionNumber();
+    const collected = [];
+    const completeDomQuestion = question => {
+      if (!question) return false;
+      const api = question.sourceId ? ctx.apiQuestions.find(item => item.sourceId === question.sourceId) : null;
+      return ctx.hasCompleteChoices({ ...question, expectedChoiceCount: api?.expectedChoiceCount });
+    };
+    const waitRead = async (predicate, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (!ctx.isRevisionValid()) return false;
+        if (predicate()) return true;
+        await domUtils.sleep(80);
+      }
+      return false;
+    };
+
+    try {
+      for (const number of targets) {
+        ctx.checkContext();
+        if (currentQuestionNumber() !== number) {
+          const button = findSidebarButtonForQuestion(number);
+          if (!button) throw new Error(`Câu ${number}: API thiếu phương án và không tìm thấy nút mở câu trên giao diện.`);
+          button.click();
+        }
+        ctx.sendProgress(`Đang đọc đề và A/B/C/D từ giao diện: câu ${number}/${targets.length}...`);
+        const ready = await waitRead(() => {
+          if (ctx.isCancelled() || !ctx.isRevisionValid()) return true;
+          const current = extractVisibleQuestions().find(question => question.number === number);
+          return completeDomQuestion(current);
+        }, 5000);
+        ctx.checkContext();
+        if (ready) await domUtils.sleep(120);
+        ctx.checkContext();
+        const current = extractVisibleQuestions().find(question => question.number === number);
+        if (!ready || !completeDomQuestion(current)) {
+          collected.push({
+            ...current,
+            number,
+            sourceId: current?.sourceId || null,
+            answerType: current?.answerType || 'MCQ',
+            prompt: current?.prompt || '',
+            expectedChoiceCount: ctx.apiQuestions.find(q => q.sourceId && q.sourceId === current?.sourceId)?.expectedChoiceCount,
+            choices: current?.choices || [],
+            readError: `Câu ${number}: chưa đọc đủ phương án.`
+          });
+          continue;
+        }
+        collected.push(current);
+      }
+      ctx.checkContext();
+      if (collected.length < expected) {
+        throw new Error('Chưa đọc đủ số câu của đề. Hãy chờ phiếu trả lời tải xong rồi thử lại.');
+      }
+    } finally {
+      if (ctx.isRevisionValid() && originalNumber && currentQuestionNumber() !== originalNumber) {
+        findSidebarButtonForQuestion(originalNumber)?.click();
+        const restored = await waitRead(() => currentQuestionNumber() === originalNumber
+          && completeDomQuestion(extractVisibleQuestions().find(q => q.number === originalNumber)), 3000);
+        if (!restored && !ctx.isCancelled() && ctx.isRevisionValid()) {
+          throw Object.assign(new Error(`Câu ${originalNumber}: chưa render đầy đủ khi trở về câu ban đầu.`), { code: 'NOT_RENDERED' });
+        }
+      }
+    }
+    return collected;
+  }
+
+  async function clickSelectionForQuestion(qNum, answerEntry, ctx) {
+    const ans = answerEntry.answer;
+    if (!ans) return { ok: false, changed: false };
+    const currentRoot = getCurrentQuestionRoot();
+
+    if (String(answerEntry.type || '').toUpperCase() === 'SHORT' || mathplay.shortAnswerInput(currentRoot)) {
+      const wasEmpty = !domUtils.cleanText(mathplay.shortAnswerInput(currentRoot)?.value);
+      const res = await mathplay.fillShortAnswer(currentRoot, ans, {
+        ...ctx,
+        findCompletionButton: entry => findCompletionButton(entry, ctx.validation),
+        getRecordedState: () => questionRecordedState(currentQuestionNumber())
+      });
+      return { ok: res.ok, changed: wasEmpty && res.changed };
+    }
+
+    if (typeof ans === 'string' && /^[A-D]$/i.test(ans.trim())) {
+      const optionElements = mcqOptionElements(currentRoot);
+      if (optionElements.length > 0) {
+        ctx.assertCurrent();
+        const verified = verifiedLiveMcqChoice(currentMcqChoices(currentRoot), answerEntry, ctx.validation);
+        if (!verified) throw new Error(`Câu ${qNum}: nguồn/lựa chọn không còn khớp bản đã xác minh.`);
+        return mathplay.activateMcqOption(verified.element, { ...ctx, findAnswerButton });
+      }
+    }
+
+    if (typeof ans === 'object' && ans !== null) {
+      const planned = trueFalseAnswerPlan(currentRoot, answerEntry, qNum);
+      const missing = planned.filter(radio => !radio.checked);
+      for (const radio of missing) {
+        ctx.assertCurrent();
+        radio.click();
+      }
+      return { ok: true, changed: missing.length > 0 };
+    }
+
+    return { ok: false, changed: false };
+  }
+
+  async function fillAndConfirmQuestion(i, total, answerEntry, ctx) {
+    const guardCtx = {
+      isActive: ctx.isActive,
+      assertCurrent: () => ctx.assertLiveQuestion(i),
+      validation: ctx.validation
+    };
+
+    if (!currentQuestionMatches(i)) {
+      const navBtn = findSidebarButtonForQuestion(i);
+      if (!navBtn) throw new Error(`Không tìm thấy nút chuyển đến câu ${i}.`);
+      const identityBeforeNavigation = currentQuestionIdentity();
+      navBtn.click();
+      const opened = await domUtils.waitForCondition(() => {
+        const currentIdentity = currentQuestionIdentity();
+        return !!currentIdentity && currentIdentity !== identityBeforeNavigation && currentQuestionMatches(i);
+      }, 12000, 60, ctx.isActive);
+      if (!opened) {
+        if (!ctx.isActive()) return { stopped: true };
+        throw new Error(`Đã bấm câu ${i} nhưng giao diện không chuyển đến câu này.`);
+      }
+    }
+
+    const questionReady = await waitForQuestionReady(i, ctx.isActive);
+    if (!questionReady) {
+      if (!ctx.isActive()) return { stopped: true };
+      const pending = [...getCurrentQuestionRoot().querySelectorAll('.question-option-content, .option-text .fadein')]
+        .map(element => matcher.canonicalize(extract.metadata(element))).find(result => result.status === 'incomplete');
+      throw new Error(`Câu ${i} đã mở nhưng các lựa chọn chưa render xong.${pending ? ` ${pending.reason}.` : ''}`);
+    }
+
+    await domUtils.sleep(150);
+    if (!ctx.isActive()) return { stopped: true };
+
+    ctx.debugLogger.log(`câu ${i}: mở › id=${currentQuestionSourceId() || 'không'} loại=${answerEntry.type || 'MCQ'} đã làm=${String(questionRecordedState(i))}`);
+
+    const currentRoot = getCurrentQuestionRoot();
+    const selection = await clickSelectionForQuestion(i, answerEntry, guardCtx);
+    if (!selection.ok) {
+      ctx.debugLogger.log(`câu ${i}: clickOptionForCurrentQuestion=false › ${selectionDebugSummary(currentRoot, answerEntry)}`);
+      if (answerEntry.type === 'SHORT' && mathplay.shortAnswerMatches(getCurrentQuestionRoot(), answerEntry)) {
+        throw new Error(`Câu ${i}: ô nhập có ${domUtils.cleanText(answerEntry.answer)} nhưng trang chưa ghi nhận đáp án. Chưa có nút Trả lời hoặc xác nhận đã làm; bot không bấm Bỏ qua cho đáp án chưa lưu.`);
+      }
+      throw new Error(`Không chọn được đáp án cho câu ${i} (${selectionDebugSummary(currentRoot, answerEntry)}).`);
+    }
+    ctx.debugLogger.log(selection.changed
+      ? `câu ${i}: đã chọn › ${selectionDebugSummary(getCurrentQuestionRoot(), answerEntry)}`
+      : `câu ${i}: đáp án đã chọn sẵn trên giao diện, không bấm lại › ${selectionDebugSummary(getCurrentQuestionRoot(), answerEntry)}`);
+
+    const answerButton = await domUtils.waitForConditionQuiet(
+      () => findCompletionButton(answerEntry, ctx.validation),
+      {
+        quietMs: 250,
+        timeoutMs: 4000,
+        guard: ctx.isActive,
+        immediateIf: button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && !button.disabled
+      }
+    );
+    if (!answerButton) {
+      if (!ctx.isActive()) return { stopped: true };
+      throw new Error(`Đã chọn đáp án câu ${i} nhưng nút "Trả lời" hoặc "Bỏ qua" với đáp án khớp chưa sẵn sàng.`);
+    }
+
+    ctx.assertLiveQuestion(i);
+    const skippedRecordedAnswer = /^bỏ qua$/i.test(domUtils.cleanText(answerButton.innerText));
+    const completionLabel = skippedRecordedAnswer ? 'Bỏ qua' : 'Trả lời';
+    const identityBeforeSubmit = currentQuestionIdentity();
+    ctx.assertLiveQuestion(i);
+    answerButton.click();
+
+    let confirmed = false;
+    if (ctx.confirmSubmit) {
+      confirmed = await ctx.confirmSubmit(i, total, identityBeforeSubmit);
+    } else {
+      confirmed = i < total
+        ? await domUtils.waitForCondition(() => {
+            const currentIdentity = currentQuestionIdentity();
+            return !!currentIdentity && currentIdentity !== identityBeforeSubmit && currentQuestionMatches(i + 1)
+              && (answerEntry.type !== 'SHORT' || questionRecordedState(i) !== false);
+          }, 12000, 60, ctx.isActive)
+        : await domUtils.waitForCondition(() => (answerEntry.type !== 'SHORT' || questionRecordedState(i) !== false)
+            && (isFinalAnswerRecorded() || (skippedRecordedAnswer
+              && currentQuestionIdentity() === identityBeforeSubmit && !findAnswerButton(true)
+              && recordedAnswerMatches(getCurrentQuestionRoot(), answerEntry, ctx.validation))), 12000, 60, ctx.isActive);
+    }
+
+    if (!confirmed) {
+      ctx.debugLogger.log(`câu ${i}: bấm ${completionLabel} nhưng chưa xác nhận › hiện tại=${currentQuestionNumber()} id=${currentQuestionSourceId() || 'không'} phiếu=${String(questionRecordedState(i))} › ${selectionDebugSummary(getCurrentQuestionRoot(), answerEntry)}`);
+      if (!ctx.isActive()) return { stopped: true };
+      const actual = currentQuestionNumber();
+      if (!ctx.isPractice && answerEntry.type === 'SHORT' && questionRecordedState(i) === false) {
+        throw new Error(`Câu ${i}: đã bấm ${completionLabel} nhưng phiếu trả lời chưa xác nhận lưu đáp án. Bot đã dừng; không coi câu này là hoàn thành.`);
+      }
+      throw new Error(ctx.isPractice
+        ? `Đã bấm ${completionLabel} câu luyện tập nhưng trang chưa tải câu tiếp theo.`
+        : i < total
+          ? `Đã bấm ${completionLabel} câu ${i} nhưng trang vẫn ở câu ${actual || 'không xác định'}, chưa sang câu ${i + 1}.`
+          : `Đã bấm ${completionLabel} câu cuối nhưng trang chưa xác nhận lưu đáp án.`);
+    }
+
+    ctx.debugLogger.log(`câu ${i}: hoàn thành › hiện tại=${currentQuestionNumber()}`);
+    return { ok: true };
+  }
+
+  return {
+    name: 'step-school',
+    matches,
+    questionNavigationOptions,
+    sidebarQuestionNumbers,
+    findSidebarButtonForQuestion,
+    hasAnswerSheet,
+    questionRecordedState,
+    getCurrentQuestionRoot,
+    questionSourceId,
+    currentQuestionNumber,
+    currentQuestionSourceId,
+    currentQuestionIdentity,
+    currentQuestionMatches,
+    extractVisibleQuestions,
+    mcqOptionElements,
+    mcqOptionLabel,
+    optionAnswerText,
+    currentMcqChoices,
+    verifiedLiveMcqChoice,
+    getTrueFalseRows,
+    trueFalseAnswerPlan,
+    recordedAnswerMatches,
+    findAnswerButton,
+    findSkipButton,
+    findCompletionButton,
+    isFinalAnswerRecorded,
+    selectionDebugSummary,
+    collectAllQuestions,
+    fillAndConfirmQuestion
+  };
+});

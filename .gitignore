@@ -10,3 +10,5 @@ API_NOTES.md
 tools/
 gemini-config.path
 *.zip
+tmp-*
+tests/tmp-*

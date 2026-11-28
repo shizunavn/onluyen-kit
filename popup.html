@@ -108,6 +108,7 @@
       font-size: 11px; color: #93c5fd; display: none;
     }
     .progress-box.show { display: block; }
+    .progress-box.warn { color: #fde68a; border-color: #92400e; background: #2d1b06; }
 
     .history { display: grid; gap: 6px; max-height: 110px; overflow: auto; }
     .history-item { padding: 6px 8px; border-radius: 6px; background: #081628; color: var(--muted); font-size: 10px; }
@@ -185,6 +186,7 @@
         <div class="btn-row">
           <button id="btnStartBot" class="btn-run" style="flex: 1;">🚀 Bắt đầu Tự Điền</button>
           <button id="btnStopBot" class="btn-stop" style="width: 90px;">⏹️ Dừng lại</button>
+          <button id="btnDebugLog" style="width: 90px;">🐞 Debug</button>
         </div>
         <div id="progressBox" class="progress-box" style="margin-top: 8px;"></div>
         <div class="grid" style="margin-top: 8px;">
@@ -199,7 +201,7 @@
       <section class="card">
         <div class="card-title">
           <span>Paid Keys Pool (Pro Model)</span>
-          <span class="pill green">gemini-3.5-pro</span>
+          <span class="pill green">gemini-2.5-pro</span>
         </div>
         <p>Key trả phí — được ưu tiên chạy model Pro để giải đề chính xác nhất.</p>
         <textarea id="txtPaidKeyInput" placeholder="Dán key AIza... hoặc AQ...., mỗi dòng 1 key"></textarea>
@@ -210,7 +212,7 @@
       <section class="card">
         <div class="card-title">
           <span>Free Keys Pool (Flash Model)</span>
-          <span class="pill">gemini-3.5-flash</span>
+          <span class="pill">gemini-2.5-flash</span>
         </div>
         <p>Key miễn phí — chỉ chạy model Flash/Flash-lite để tiết kiệm quota.</p>
         <textarea id="txtFreeKeyInput" placeholder="Dán key AIza... hoặc AQ...., mỗi dòng 1 key"></textarea>

@@ -63,8 +63,7 @@ async function mount(browser, body, url) {
       }
     };
   });
-  await page.addScriptTag({ content: fs.readFileSync(path.join(root, 'math-content.js'), 'utf8') });
-  await page.addScriptTag({ content: contentSource });
+  await require('./helpers/load-driver').loadDriverInPage(page);
   return page;
 }
 
@@ -80,9 +79,12 @@ async function send(page, message) {
       message = { ...message, json: message.json.map(e => ({ ...e, snapshot_id: token })) };
     }
   }
-  return page.evaluate(payload => new Promise(resolve => {
-    window.__onluyenListener(payload, {}, resolve);
-  }), message);
+  const payload = ['OL_LOAD_DATABASE', 'OL_START_BOT'].includes(message?.action) && message.strict === undefined
+    ? { ...message, strict: true }
+    : message;
+  return page.evaluate(p => new Promise(resolve => {
+    window.__onluyenListener(p, {}, resolve);
+  }), payload);
 }
 
 function trueFalseRow(key, text, token) {
@@ -106,7 +108,7 @@ function trueFalseRow(key, text, token) {
 
   try {
     const degreeHtml = fs.readFileSync(path.join(__dirname, 'fixtures/triangle-degrees-question.html'), 'utf8');
-    const degreePage = await mount(browser, `<div id="test-step-question"><div class="question-container">${degreeHtml}</div></div>`, 'https://app.onluyen.vn/school/test/step/degree-fixture');
+    const degreePage = await mount(browser, `<div id="test-step-question"><div class="question-container">${degreeHtml}</div><div class="submit-bar"><button>BỎ QUA</button></div></div>`, 'https://app.onluyen.vn/school/test/step/degree-fixture');
     const degreePrompt = await send(degreePage, {action:'OL_GET_AI_PROMPT'});
     assert.equal(degreePrompt.ok,true,degreePrompt.error);
     assert.match(degreePrompt.prompt,/12905060/);
@@ -154,19 +156,33 @@ function trueFalseRow(key, text, token) {
     // test exam so the driver can start at 1. This is only test scaffolding.
     await degreePage.evaluate(()=>{
       document.querySelector('.question-info .num').innerHTML='Câu: 1 <span>#12905060</span>';
+      const sheet=document.createElement('div');
+      sheet.className='answer-sheet';
+      sheet.innerHTML='<div class="option">1</div>';
+      document.body.appendChild(sheet);
       window.__degreeClicks=0; window.__degreeSubmits=0;
+      // Trang thật đổi BỎ QUA thành TRẢ LỜI chỉ sau khi chọn đáp án.
+      const button=document.querySelector('.submit-bar button');
       document.querySelectorAll('.question-option').forEach(option=>option.onclick=()=>{
         __degreeClicks++;
         document.querySelectorAll('.question-option input').forEach(input=>input.checked=false);
         option.querySelector('input').checked=true;
+        button.textContent='TRẢ LỜI';
       });
-      document.querySelector('.submit-bar button').onclick=event=>{__degreeSubmits++;event.currentTarget.textContent='KẾT THÚC';};
+      button.onclick=event=>{
+        __degreeSubmits++;
+        if (event.currentTarget.textContent!=='TRẢ LỜI') window.__degreeWrongButton='Bot bấm Bỏ qua khi chưa chọn đáp án';
+        document.querySelector('.answer-sheet .option').classList.add('done');
+        event.currentTarget.textContent='KẾT THÚC';
+        window.__degreeReported = true;
+      };
     });
     const degreeBotLoaded = await send(degreePage,{action:'OL_LOAD_DATABASE',json:[degreeEntry]});
     assert.equal(degreeBotLoaded.ok,true,degreeBotLoaded.error);
     assert.equal((await send(degreePage,{action:'OL_START_BOT'})).ok,true);
     await degreePage.waitForFunction(()=>!window.__BOT_RUNNING__);
     assert.deepEqual(await degreePage.evaluate(()=>[__degreeClicks,__degreeSubmits]),[1,1]);
+    assert.equal(await degreePage.evaluate(()=>window.__degreeWrongButton),undefined,'Bot phải chọn đáp án rồi bấm Trả lời, không bấm Bỏ qua');
     assert.equal(await degreePage.$eval('input:checked',input=>input.closest('.question-option').querySelector('.question-option-label').textContent),'B');
     assert.deepEqual(await degreePage.evaluate(()=>(__runtimeMessages||[]).filter(m=>m.action==='BOT_ERROR')),[]);
     await degreePage.close();
@@ -876,22 +892,37 @@ function trueFalseRow(key, text, token) {
           <div class="question-name">Câu đã lưu</div>
           <div class="question-option"><span class="question-option-label">A</span><div class="question-option-content">saved A</div></div>
           <div class="question-option selected highlighed"><div class="text-answered">Đáp án của bạn</div><span class="question-option-label">B</span><div class="question-option-content">saved B</div></div>
-          <div class="submit-bar"><button>BỎ QUA</button></div>
+          <div class="submit-bar"><button>TRẢ LỜI</button></div>
         </div>
       </div>`);
     await resumeMathPage.evaluate(() => {
-      const savedQuestionHtml = document.querySelector('#test-step-question').innerHTML;
-      window.__mathSelected = null;
+      const savedQuestionHtml = document.querySelector('#test-step-question .question-container').outerHTML;
+      const savedSheetHtml = document.querySelector('.answer-sheet').outerHTML;
       window.__resumeSkipClicks = 0;
+      window.__mathSelected = null;
       window.__renderSavedQuestion = () => {
-        document.querySelector('#test-step-question').innerHTML = savedQuestionHtml;
+        document.querySelector('.answer-sheet').outerHTML = savedSheetHtml;
+        document.querySelector('#test-step-question .question-container').outerHTML = savedQuestionHtml;
+        document.querySelectorAll('.answer-sheet .option').forEach((option, index) => {
+          option.addEventListener('click', () => {
+            if (index === 1) window.__renderMathQuestion();
+            else window.__renderSavedQuestion();
+          });
+        });
         document.querySelector('.submit-bar button').addEventListener('click', () => {
           window.__resumeSkipClicks++;
           window.__renderMathQuestion();
         });
       };
       window.__renderMathQuestion = () => {
-        document.querySelector('#test-step-question').innerHTML = `
+        document.querySelector('.answer-sheet').outerHTML = savedSheetHtml;
+        document.querySelectorAll('.answer-sheet .option').forEach((option, index) => {
+          option.addEventListener('click', () => {
+            if (index === 1) window.__renderMathQuestion();
+            else window.__renderSavedQuestion();
+          });
+        });
+        document.querySelector('#test-step-question .question-container').outerHTML = `
           <div class="question-container">
             <div class="question-info"><div class="num">Câu: 2 <span>#3102</span></div></div>
             <div class="question-name">MathPlay</div>
@@ -900,7 +931,12 @@ function trueFalseRow(key, text, token) {
             <div class="submit-bar"><button>BỎ QUA</button></div>
           </div>`;
         const root = document.querySelector('#test-step-question');
-        root.querySelectorAll('input[type="radio"]').forEach(input => input.addEventListener('change', () => {
+        // Trang thật: chọn lựa chọn mới gắn .selected và đổi BỎ QUA thành TRẢ LỜI.
+        root.querySelectorAll('.select-item').forEach(item => item.addEventListener('click', () => {
+          root.querySelectorAll('.select-item').forEach(el => el.classList.remove('selected'));
+          item.classList.add('selected');
+          const input = item.querySelector('input');
+          input.checked = true;
           window.__mathSelected = input.value;
           root.querySelector('.submit-bar button').innerText = 'TRẢ LỜI';
         }));
@@ -908,12 +944,6 @@ function trueFalseRow(key, text, token) {
           if (/trả lời/i.test(event.currentTarget.innerText)) event.currentTarget.innerText = 'KẾT THÚC';
         });
       };
-      document.querySelectorAll('.answer-sheet .option').forEach((option, index) => {
-        option.addEventListener('click', () => {
-          if (index === 1) window.__renderMathQuestion();
-          else window.__renderSavedQuestion();
-        });
-      });
       window.__renderSavedQuestion();
     });
     await send(resumeMathPage, {
@@ -939,7 +969,7 @@ function trueFalseRow(key, text, token) {
       done: true,
       errors: []
     });
-    assert.equal(await resumeMathPage.evaluate(() => window.__resumeSkipClicks), 1, 'Click Skip for the matching saved answer instead of bypassing it through the sidebar');
+    assert.equal(await resumeMathPage.evaluate(() => window.__resumeSkipClicks), 1, 'Bấm Trả lời cho đáp án đã lưu thay vì nhảy câu qua sidebar');
     await resumeMathPage.close();
 
     const practicePage = await mount(browser, `

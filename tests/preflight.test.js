@@ -20,7 +20,9 @@ const opts = { snapshotId: 'fixture-token', snapshotSignature: math.signature([q
 assert.equal(math.validateExam([question], [{ ...entry, noi_dung_dap_an: undefined, snapshot_id: opts.snapshotId }], opts).ok, true);
 assert.equal(math.validateExam([{ ...question, choices: question.choices.slice().reverse() }], [{ ...entry, noi_dung_dap_an: undefined, snapshot_id: opts.snapshotId }], opts).ok, false);
 assert.equal(math.validateExam([question], [entry], { expectedTotal: 2 }).ok, false);
-assert.equal(math.validateExam([question], [{ ...entry, loai: 'SHORT' }]).issues[0].code, 'ANSWER_TYPE_CONFLICT');
+assert.equal(math.validateExam([question], [{ ...entry, loai: 'SHORT' }]).ok, true,
+  'The page decides the type; a wrong loai must not block clicking a verified MCQ answer');
+assert.ok(math.validateExam([question], [{ ...entry, loai: 'SHORT' }]).warnings.some(i => i.number === 1 && /SHORT/.test(i.reason)));
 assert.ok(math.validateExam([question], [null, entry]).issues.some(i => i.code === 'INVALID_DATABASE_ENTRY'));
 const broken = [{ ...question, choices: [{ label: 'A', text: '$\\unknown{x}$' }, { label: 'B', text: '$x+1)$' }] }];
 const brokenReport = math.validateExam(broken, [entry]);
@@ -103,10 +105,15 @@ async function mount(browser, mode = {}) {
       storage: { local: { get: (k, cb) => cb(__store), set: v => Object.assign(__store, v) } }
     };
   }, { first: variants[2], mode });
-  for (const file of ['math-content.js', 'content.js']) await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '..', file), 'utf8') });
+  await require('./helpers/load-driver').loadDriverInPage(page);
   return page;
 }
-const send = (page, payload) => page.evaluate(p => new Promise(resolve => __listener(p, {}, resolve)), payload);
+const send = (page, payload) => {
+  const withStrict = ['OL_LOAD_DATABASE', 'OL_START_BOT'].includes(payload?.action) && payload.strict === undefined
+    ? { ...payload, strict: true }
+    : payload;
+  return page.evaluate(p => new Promise(resolve => __listener(p, {}, resolve)), withStrict);
+};
 async function installApiDelivery(page) {
   await page.evaluate(first => {
     window.__apiSequence = 0;

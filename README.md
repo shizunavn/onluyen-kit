@@ -45,7 +45,7 @@ Nếu đáp án đang chọn khớp database nhưng nút vẫn là **Bỏ qua**,
 
 Câu trả lời ngắn được nhập qua cơ chế chỉnh sửa của trình duyệt để MathPlay ghi nhận giá trị. Giá trị xuất hiện trong ô chưa đủ để coi là đã lưu: bot chờ **Trả lời**, hoặc chỉ dùng **Bỏ qua** khi phiếu trả lời xác nhận câu đã làm và đáp án khớp. Sau khi bấm lưu, nếu phiếu vẫn đánh dấu chưa làm thì bot dừng, dù trang đã chuyển câu. Sửa một đáp án đã lưu cũng cần xác nhận giá trị mới; trạng thái đã làm của đáp án cũ không được dùng thay thế.
 
-**Kiểm tra toàn bộ đề** đọc lại đề và kiểm tra JSON trong ô mà không thay database; dùng nút này khi muốn kiểm tra lại cả những câu chưa mở sau khi đề thay đổi. **Xuất báo cáo lỗi** tải báo cáo JSON cục bộ, gồm số câu, ID, nguồn công thức và phần không khớp. Bạn có thể gửi file này cùng cách tái hiện qua Feedback; tiện ích không tự gửi báo cáo.
+**Kiểm tra toàn bộ đề** đọc lại đề và kiểm tra JSON trong ô mà không thay database; dùng nút này khi muốn kiểm tra lại cả những câu chưa mở sau khi đề thay đổi. **Xuất báo cáo lỗi** tải báo cáo JSON cục bộ, gồm số câu, ID, nguồn công thức và phần không khớp. Bạn có thể gửi file này cùng cách tái hiện qua Feedback; tiện ích không tự gửi báo cáo. **Debug** tải nhật ký từng câu của lần chạy bot gần nhất: câu đang mở, câu bot cần, lựa chọn đang chọn và nút đang hiện; nhật ký được xóa khi bắt đầu lần chạy mới và không ghi nội dung đề hay đáp án.
 
 Prompt mới có `snapshot_id`. Chép đúng trường này vào đáp án nếu chỉ dùng chữ cái, khóa a/b/c/d hoặc câu không có ID. Token chỉ có hiệu lực với snapshot của lần tạo prompt đó; database cũ chỉ có vị trí mà không có căn cứ ánh xạ sẽ bị từ chối. Khi lựa chọn đã được xác minh, tiện ích lưu nội dung và nguồn công thức để đối chiếu lại sau khi xáo trộn.
 
@@ -105,12 +105,14 @@ npm ci
 npm test
 ```
 
-- `content.js`, `inject.js`: đọc đề và thao tác với trang.
-- `math-content.js`: xử lý và đối chiếu nội dung toán dùng chung.
+- `core/`: `dom-utils.js`, `content-extract.js`, `matcher.js`, `prompt-builder.js`, `gemini-client.js` (dùng chung cho Extension và CLI).
+- `adapters/`: `mathplay.js`, `step-school.js`, `docx.js`, `practice.js`, `history.js`, `registry.js` (tách riêng từng dạng đề).
+- `content.js`, `inject.js`: điều phối thu thập đề, xác minh và tự điền Best-Effort.
+- `math-content.js`: facade tương thích ngược cho `OnluyenMath`.
 - `background.js`: gọi API, lưu trữ và tải file.
 - `popup.html`, `popup.js`: giao diện extension.
-- `cli/bulk-runner.js`: runner Puppeteer.
-- `tests/`: kiểm thử bộ đọc, DOM và CLI bằng dữ liệu mẫu.
+- `cli/bulk-runner.js`: runner Puppeteer (giữ Strict Mode khi dùng `--submit`).
+- `tests/`: kiểm thử bộ đọc, khả năng chịu lỗi Toán/Lý/Anh (`resilience.test.js`), DOM và CLI.
 
 Kiểm thử DOM cần Chrome/Edge hoặc Chromium mà Puppeteer quản lý. Để báo lỗi chọn sai khi xáo trộn, gửi ID câu và thứ tự lựa chọn trước/sau nếu có.
 

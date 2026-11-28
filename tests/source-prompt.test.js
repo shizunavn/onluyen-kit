@@ -173,7 +173,12 @@ async function mount(browser) {
   }, { unknown, other });
   return page;
 }
-const send = (page, payload) => page.evaluate(p => new Promise(resolve => __CLI_CONTENT_LISTENER__(p, {}, resolve)), payload);
+const send = (page, payload) => {
+  const withStrict = ['OL_LOAD_DATABASE', 'OL_START_BOT'].includes(payload?.action) && payload.strict === undefined
+    ? { ...payload, strict: true }
+    : payload;
+  return page.evaluate(p => new Promise(resolve => __CLI_CONTENT_LISTENER__(p, {}, resolve)), withStrict);
+};
 (async () => {
   const executablePath = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(fs.existsSync);
   const browser = await puppeteer.launch({ executablePath, headless: true });

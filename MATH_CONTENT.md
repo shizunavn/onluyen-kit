@@ -1,6 +1,13 @@
 # Shared math content
 
-`math-content.js` exports CommonJS in Node and `globalThis.OnluyenMath` in the browser. It does not evaluate expressions, contact services, or rewrite algebra.
+`math-content.js` is the backward-compatible facade (CommonJS in Node and `globalThis.OnluyenMath` in the browser) over `core/content-extract.js`, `core/matcher.js`, and `core/prompt-builder.js`. It does not evaluate expressions, contact services, or rewrite algebra.
+
+### Architecture Updates (v2)
+- **Prose-safe extraction (`core/content-extract.js`):** Un-delimited prose (such as English `a/an`, `and/or`, hyphenated words, currency `$100`, or valid calendar dates `18/12/2021`) stays `text` instead of failing math parsing.
+- **Extended Math/Physics grammar (`core/matcher.js`):** Supports common Physics/Math symbols (`\approx`, `\Omega`, `µ`, `°C`, `\perp`, `\parallel`, `\propto`, `<mmultiscripts>`, `\binom`, `\cancel`, `\si`/`\unit`, layout commands like `\displaystyle`/`\color`).
+- **Identity-First + Soft Cross-Check + Best-Effort (`core/matcher.js`):**
+  - When `snapshot_id` (or implicit same-tab active prompt) and option ID/label match, unparseable copied answer text never blocks execution; only genuine contradictions with a different choice fail that question.
+  - Extension defaults to `bestEffort` mode (fills all ready/valid questions and reports skipped/failed question numbers), while CLI `--submit` keeps `strict` mode.
 
 ## Interfaces
 

@@ -64,6 +64,12 @@ function verificationSummary(report) {
   return ` Xác minh: ${report.verified.length - snapshot} theo cấu trúc, ${snapshot} theo snapshot/nguồn gốc.`;
 }
 
+function skippedSummary(skipped) {
+  if (!skipped?.length) return '';
+  const nums = skipped.map(item => `Câu ${item.number}`).join(', ');
+  return ` Bỏ qua ${skipped.length} câu (${nums}).`;
+}
+
 function showProgressError(error) {
   const text = error?.message || String(error);
   $('progressBox').className = 'progress-box show';
@@ -240,8 +246,16 @@ $('btnSaveDb').addEventListener('click', async () => {
     const normalizedJson = res.json || text;
     $('txtDatabase').value = normalizedJson;
     await chrome.storage.local.set({ [savedDbStorageKey()]: normalizedJson });
-    $('progressBox').textContent = `✅ Đã nạp ${res.count} câu vào Database.${verificationSummary(res.report)}`;
-    showMessage(`Đã nạp thành công ${res.count} câu vào Database!`, 'success');
+    if (res.partial && res.skipped?.length) {
+      const nums = res.skipped.map(item => `Câu ${item.number}`).join(', ');
+      $('progressBox').className = 'progress-box show warn';
+      $('progressBox').textContent = `⚠️ Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu: ${nums}). Bấm "Bắt đầu Tự Điền" để làm các câu hợp lệ hoặc "Xuất báo cáo lỗi" để xem chi tiết.`;
+      showMessage(`Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu).`, 'info');
+    } else {
+      $('progressBox').className = 'progress-box show';
+      $('progressBox').textContent = `✅ Đã nạp ${res.count} câu vào Database.${verificationSummary(res.report)}`;
+      showMessage(`Đã nạp thành công ${res.count} câu vào Database!`, 'success');
+    }
     updateBotStatus();
   } catch (e) {
     showProgressError(e);
@@ -272,7 +286,8 @@ $('btnAiSolve').addEventListener('click', async () => {
     const normalizedJson = res.json || res.rawText || '';
     $('txtDatabase').value = normalizedJson;
     await chrome.storage.local.set({ [savedDbStorageKey()]: normalizedJson });
-    $('progressBox').textContent = `✅ AI đã giải xong! Đã nạp ${res.dbCount} câu${res.imageCount ? ` cùng ${res.imageCount} ảnh` : ''} bằng model ${res.model} (${res.isPaid ? 'Paid Pro' : 'Free Flash'}).`;
+    $('progressBox').className = `progress-box show${res.partial ? ' warn' : ''}`;
+    $('progressBox').textContent = `✅ AI đã giải xong! Đã nạp ${res.dbCount}${res.totalQuestions ? `/${res.totalQuestions}` : ''} câu${res.imageCount ? ` cùng ${res.imageCount} ảnh` : ''} bằng model ${res.model} (${res.isPaid ? 'Paid Pro' : 'Free Flash'}).${skippedSummary(res.skipped)}`;
     showMessage(`Hoàn tất! AI giải được ${res.dbCount} câu hỏi.`, 'success');
     updateBotStatus();
   } catch (e) {
@@ -334,6 +349,18 @@ $('btnMatchReport').addEventListener('click', async () => {
   } catch (error) { showMessage(error.message, 'error'); }
 });
 
+// Xuất nhật ký từng câu của lần chạy bot gần nhất để xem nó dừng/bỏ qua ở đâu.
+$('btnDebugLog').addEventListener('click', async () => {
+  try {
+    const result = await sendToPage({ action: 'OL_DEBUG_LOG' });
+    if (!result?.ok) throw new Error(result?.error || 'Không đọc được nhật ký.');
+    const text = result.text?.trim() || '(Chưa có nhật ký. Hãy chạy bot một lần rồi xuất lại.)';
+    await download('onluyen-bot-debug.log', text, 'text/plain;charset=utf-8');
+    $('progressBox').className = 'progress-box show';
+    $('progressBox').textContent = `Đã xuất nhật ký: ${text === '(Chưa có nhật ký. Hãy chạy bot một lần rồi xuất lại.)' ? 'trống' : `${text.split('\n').length} dòng`}.`;
+  } catch (error) { showMessage(error.message, 'error'); }
+});
+
 // Lắng nghe thông báo tiến độ từ content script
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.action === 'BOT_PROGRESS') {
@@ -341,9 +368,10 @@ chrome.runtime.onMessage.addListener((message) => {
     $('progressBox').textContent = `⏳ ${message.text || ''}`;
   }
   if (message?.action === 'BOT_DONE') {
-    $('progressBox').className = 'progress-box show';
-    $('progressBox').textContent = `🎉 ${message.text || 'Hoàn tất!'}`;
-    showMessage(message.text || 'Đã hoàn tất tự điền bài!', 'success');
+    const hasMissed = (message.skipped?.length || 0) + (message.failed?.length || 0) > 0;
+    $('progressBox').className = `progress-box show${hasMissed ? ' warn' : ''}`;
+    $('progressBox').textContent = `${hasMissed ? '⚠️' : '🎉'} ${message.text || 'Hoàn tất!'}`;
+    showMessage(message.text || 'Đã hoàn tất tự điền bài!', hasMissed ? 'info' : 'success');
   }
   if (message?.action === 'BOT_ERROR') {
     $('progressBox').className = 'progress-box show';

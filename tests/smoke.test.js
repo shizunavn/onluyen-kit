@@ -13,6 +13,10 @@ assert.equal(manifest.content_scripts[0].matches[0], 'https://app.onluyen.vn/*')
 assert.ok(manifest.permissions.includes('scripting'));
 assert.ok(manifest.web_accessible_resources.some(r => r.resources.includes('inject.js')));
 
+for (const rel of manifest.content_scripts[0].js) {
+  assert.ok(fs.existsSync(path.join(root, rel)), `Thiếu file trong manifest: ${rel}`);
+}
+
 const html = read('popup.html');
 const popup = read('popup.js');
 assert.match(popup, /\^\(\?:AIza\|AQ\\\.\)/, 'Popup must accept both AIza and AQ. Gemini keys');
@@ -26,14 +30,17 @@ const startHandlerStart = popup.indexOf("$('btnStartBot').addEventListener");
 const startHandlerEnd = popup.indexOf("$('btnStopBot').addEventListener", startHandlerStart);
 const startHandler = popup.slice(startHandlerStart, startHandlerEnd);
 assert.ok(startHandlerStart >= 0 && startHandlerEnd > startHandlerStart, 'Missing Start Bot handler');
-assert.ok(
-  startHandler.indexOf("action: 'OL_LOAD_DATABASE'") < startHandler.indexOf("action: 'OL_START_BOT'"),
-  'Start Bot must load the current JSON before starting'
-);
+assert.ok(startHandler.includes("action: 'OL_START_BOT'"), 'Start Bot must send OL_START_BOT');
+assert.ok(startHandler.includes('databaseText'), 'Start Bot must pass current databaseText');
 
-for (const file of ['background.js', 'content.js', 'popup.js', 'inject.js']) {
+const filesToScan = [
+  'background.js', 'content.js', 'popup.js', 'inject.js', 'math-content.js',
+  ...fs.readdirSync(path.join(root, 'core')).map(f => path.join('core', f)),
+  ...fs.readdirSync(path.join(root, 'adapters')).map(f => path.join('adapters', f))
+];
+for (const file of filesToScan) {
   const source = read(file);
-  assert.doesNotMatch(source, /azota\.vn/i);
+  assert.doesNotMatch(source, /azota\.vn/i, `${file} contains forbidden domain`);
 }
 
 console.log(`OK: manifest + ${new Set(referencedIds).size} popup IDs + safety checks passed!`);
