@@ -69,9 +69,11 @@
     if (!qNumber) return { error: 'không xác định được số câu' };
     const questionEl = rootEl.querySelector('.question-name')
       || rootEl.querySelector('.question-text')
+      || rootEl.querySelector('.content-question')
       || rootEl.querySelector('[class*="question-name"]');
     const questionText = extract.text(questionEl);
     const questionContent = extract.metadata(questionEl);
+    const hasQuestionContent = matcher.hasSourceContent(questionContent);
 
     const tfRows = Array.from(rootEl.querySelectorAll('.question-child .child-content'))
       .filter(row => row.querySelector('input[type="radio"][value="true"], input[type="radio"][value="false"]'));
@@ -85,10 +87,11 @@
         const key = keyText.match(/([a-z])/i)?.[1]?.toLowerCase() || String.fromCharCode(97 + index);
         const source = row.querySelector('.option-text .fadein') || row.querySelector('.option-text');
         const choiceText = extract.text(source).replace(/^[a-z]\s*[).:]\s*/i, '');
-        statementContents[key] = extract.metadata(source);
-        const readable = matcher.toPromptContent(statementContents[key]);
+        const statementMeta = extract.metadata(source);
+        const readable = matcher.toPromptContent(statementMeta);
         if (source && !readable.ok) return { error: `ý ${key}: ${readable.diagnostics[0]?.reason}` };
-        if (choiceText && matcher.canonicalize(statementContents[key]).status === 'ok') choiceTexts[key] = choiceText;
+        if (matcher.hasSourceContent(statementMeta)) statementContents[key] = statementMeta;
+        if (choiceText && matcher.canonicalize(statementMeta).status === 'ok') choiceTexts[key] = choiceText;
         const selected = Array.from(row.querySelectorAll('input[type="radio"]')).find(input => input.checked)?.value;
         const check = row.querySelector('.check');
         let value = null;
@@ -104,13 +107,21 @@
         if (!value) return { error: `không đọc được đáp án ý ${key}` };
         answer[key] = value;
       }
+      const hasStatements = Object.keys(statementContents).length > 0;
+      const tfMathContent = (hasQuestionContent || hasStatements)
+        ? {
+            version: 1,
+            ...(hasQuestionContent ? { question: questionContent } : {}),
+            ...(hasStatements ? { statements: statementContents } : {})
+          }
+        : null;
       return {
         answer: {
           cau: qNumber,
           id: stepSchool.questionSourceId(rootEl),
           loai: 'TF',
           dap_an: answer,
-          math_content: { version: 1, question: questionContent, statements: statementContents },
+          ...(tfMathContent ? { math_content: tfMathContent } : {}),
           ...(questionText ? { noi_dung_cau_hoi: questionText } : {}),
           ...(Object.keys(choiceTexts).length ? { noi_dung_cac_y: choiceTexts } : {})
         }
@@ -125,7 +136,7 @@
           id: stepSchool.questionSourceId(rootEl),
           loai: 'SHORT',
           dap_an: shortAnswer,
-          ...(questionContent.segments.length ? { math_content: { version: 1, question: questionContent } } : {}),
+          ...(hasQuestionContent ? { math_content: { version: 1, question: questionContent } } : {}),
           ...(questionText ? { noi_dung_cau_hoi: questionText } : {})
         }
       };
@@ -145,6 +156,14 @@
     const answerContent = extract.metadata(correctOption.querySelector('.question-option-content') || correctOption);
     const readable = matcher.toPromptContent(answerContent);
     if (!readable.ok && !answerImages.length) return { error: readable.diagnostics[0]?.reason };
+    const hasAnswerContent = matcher.hasSourceContent(answerContent);
+    const mcqMathContent = (hasQuestionContent || hasAnswerContent)
+      ? {
+          version: 1,
+          ...(hasQuestionContent ? { question: questionContent } : {}),
+          ...(hasAnswerContent ? { answer: answerContent } : {})
+        }
+      : null;
     return {
       answer: {
         cau: qNumber,
@@ -154,7 +173,7 @@
         ...(matcher.canonicalize(answerContent).status === 'ok' && answerText ? { noi_dung_dap_an: answerText } : {}),
         ...(answerImages.length ? { anh_dap_an: answerImages } : {}),
         ...(correctOption.dataset.idOption != null ? { id_dap_an: correctOption.dataset.idOption } : {}),
-        math_content: { version: 1, question: questionContent, answer: answerContent },
+        ...(mcqMathContent ? { math_content: mcqMathContent } : {}),
         ...(questionText ? { noi_dung_cau_hoi: questionText } : {})
       }
     };

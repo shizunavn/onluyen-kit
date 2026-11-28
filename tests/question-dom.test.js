@@ -1570,6 +1570,7 @@ function trueFalseRow(key, text, token) {
     const historyResult = await send(historyPage, { action: 'OL_GET_HISTORY_ANSWERS' });
     assert.equal(historyResult.ok, true);
     assert.equal(historyResult.count, 6);
+    assert.equal(historyResult.answers[0].math_content.question, undefined);
     assert.ok(historyResult.answers[0].math_content.answer.segments.length);
     assert.deepEqual(historyResult.answers.map(({ math_content, ...answer }) => answer), [
       { cau: 1, id: '9001', loai: 'MCQ', dap_an: 'D', noi_dung_dap_an: 'Semantic answer' },

@@ -262,6 +262,18 @@
     })));
   }
 
+  function hasSourceContent(value) {
+    if (value === null || value === undefined || value === '') return false;
+    if (typeof value === 'string') return value.trim().length > 0;
+    if (typeof value === 'object') {
+      if (value.error || (value.status && value.status !== 'ok')) return true;
+      if (Array.isArray(value.segments)) {
+        return value.segments.some(seg => seg && (seg.format !== 'text' || String(seg.raw || '').trim().length > 0));
+      }
+    }
+    return true;
+  }
+
   function errorCode(reason, status = 'different') {
     if (/MathJax|render/.test(reason || '')) return 'NOT_RENDERED';
     if (/mất cấu trúc/.test(reason || '')) return 'LOSSY_DATABASE';
@@ -308,7 +320,7 @@
       return { status: 'equal', reason: '', choice };
     }
 
-    const hasSaved = saved !== null && saved !== undefined && saved !== '';
+    const hasSaved = hasSourceContent(saved);
     if (hasSaved && (typeof saved === 'string' || saved.origin === 'inferred')) {
       const savedKey = canonicalize(saved).key;
       function flattened(node, includeRootDegree) {
@@ -372,7 +384,7 @@
     if (ids.length && labels.length && ids[0] !== labels[0]) return failVerification('ID_CONFLICT', 'ID lựa chọn và chữ cái mâu thuẫn.');
 
     const byIdentity = ids[0] || labels[0] || null;
-    const hasSource = saved !== null && saved !== undefined && saved !== '';
+    const hasSource = hasSourceContent(saved);
 
     if (hasSource || imageRefs != null) {
       const resolved = resolveChoice(choices, saved, optionId, imageRefs);
@@ -644,8 +656,9 @@
       const candidates = entries.filter(e => {
         const id = e.id ?? e.question_id ?? e.sourceId;
         if (id != null && String(id).trim()) return String(id) === String(q.sourceId);
-        const prompt = e.math_content?.question || e.noi_dung_cau_hoi || e.question_text || e.q_content;
-        if (prompt) {
+        const prompt = (hasSourceContent(e.math_content?.question) ? e.math_content.question : null)
+          || e.noi_dung_cau_hoi || e.question_text || e.q_content;
+        if (hasSourceContent(prompt)) {
           return softCompare(prompt, q.math_content?.question || q.prompt).status === 'equal'
             || exactSourceMatch(prompt, q.math_content?.question || q.prompt);
         }
@@ -667,10 +680,11 @@
       const rawEntry = candidates[0];
       used.add(rawEntry);
       const hasExplicitAnswerEvidence = Boolean(
-        rawEntry.math_content?.answer || rawEntry.noi_dung_dap_an_goc || rawEntry.noi_dung_dap_an
+        hasSourceContent(rawEntry.math_content?.answer) || rawEntry.noi_dung_dap_an_goc || rawEntry.noi_dung_dap_an
         || rawEntry.answer_text || rawEntry.a_content || rawEntry.id_dap_an || rawEntry.answer_id || rawEntry.answerId
         || rawEntry.anh_dap_an || rawEntry.answer_images
-        || rawEntry.math_content?.statements || rawEntry.noi_dung_cac_y || rawEntry.statement_texts || rawEntry.choiceTexts || rawEntry.id_cac_y
+        || (rawEntry.math_content?.statements && Object.values(rawEntry.math_content.statements).some(hasSourceContent))
+        || rawEntry.noi_dung_cac_y || rawEntry.statement_texts || rawEntry.choiceTexts || rawEntry.id_cac_y
       );
       const implicitApplied = rawEntry.snapshot_id == null && options.allowImplicitSnapshot && snapshotValid && !hasExplicitAnswerEvidence;
       const entry = implicitApplied ? { ...rawEntry, snapshot_id: options.snapshotId } : rawEntry;
@@ -694,8 +708,9 @@
       }
 
       const positional = snapshotValid && entry.snapshot_id === options.snapshotId;
-      const savedPrompt = entry.math_content?.question || entry.noi_dung_cau_hoi || entry.question_text;
-      if (savedPrompt) {
+      const savedPrompt = (hasSourceContent(entry.math_content?.question) ? entry.math_content.question : null)
+        || entry.noi_dung_cau_hoi || entry.question_text;
+      if (hasSourceContent(savedPrompt)) {
         const result = softCompare(savedPrompt, q.math_content?.question || q.prompt);
         if (result.status !== 'equal' && !exactSourceMatch(savedPrompt, q.math_content?.question || q.prompt)) {
           if (allowSnapshotOverrideOnUnsupported && (result.status === 'unsupported' || result.status === 'incomplete')) {
@@ -738,7 +753,7 @@
         const keys = [...new Set([...Object.keys(texts), ...Object.keys(sources), ...Object.keys(choiceIds)])];
         const mapped = {}, evidence = [];
         for (const key of keys.length ? keys : Object.keys(answer || {})) {
-          const source = sources[key] || texts[key];
+          const source = (hasSourceContent(sources[key]) ? sources[key] : null) || texts[key];
           const result = verifyChoice(choices, source, choiceIds[key], null, {
             snapshotValid: positional,
             label: positional ? key : null,
@@ -753,7 +768,7 @@
           if (result.warning) {
             warnings.push({ number: q.number, id: q.sourceId || null, label: key, phase: 'match', status: 'warning', reason: result.warning });
           }
-          if (sources[key] && texts[key]) {
+          if (hasSourceContent(sources[key]) && hasSourceContent(texts[key])) {
             const additional = verifyChoice(choices, texts[key], choiceIds[key], null, {
               snapshotValid: positional,
               label: positional ? key : null,
@@ -801,7 +816,8 @@
         continue;
       }
 
-      const source = entry.math_content?.answer || entry.noi_dung_dap_an_goc || entry.noi_dung_dap_an || entry.answer_text || entry.a_content;
+      const source = (hasSourceContent(entry.math_content?.answer) ? entry.math_content.answer : null)
+        || entry.noi_dung_dap_an_goc || entry.noi_dung_dap_an || entry.answer_text || entry.a_content;
       const imageRefs = entry.anh_dap_an ?? entry.answer_images;
       const optionId = entry.id_dap_an ?? entry.answer_id ?? entry.answerId;
       const resolution = verifyChoice(choices, source, optionId, imageRefs, {
@@ -814,7 +830,7 @@
         warnings.push({ number: q.number, id: q.sourceId || null, label: null, phase: 'match', status: 'warning', reason: resolution.warning });
       }
       const suppliedText = entry.noi_dung_dap_an_goc || entry.noi_dung_dap_an || entry.answer_text || entry.a_content;
-      if (entry.math_content?.answer && suppliedText && resolution.status === 'equal') {
+      if (hasSourceContent(entry.math_content?.answer) && hasSourceContent(suppliedText) && resolution.status === 'equal') {
         const supplied = verifyChoice(choices, suppliedText, optionId, imageRefs, {
           snapshotValid: positional,
           label: positional ? answer : null,
@@ -896,6 +912,7 @@
     toPromptContent,
     sourceFingerprint,
     signature,
+    hasSourceContent,
     errorCode,
     resolveChoice,
     verifyChoice,

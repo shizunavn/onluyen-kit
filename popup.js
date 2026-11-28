@@ -193,42 +193,67 @@ $('btnCopyResultAnswers').addEventListener('click', async () => {
   }
 });
 
-$('btnCopyPrompt').addEventListener('click', async () => {
+async function runPromptExport(onReady) {
   setBusy(true);
   $('progressBox').className = 'progress-box show';
   $('progressBox').textContent = 'Đang đọc đủ đề và các phương án để tạo prompt...';
   try {
     const res = await sendToPage({ action: 'OL_GET_AI_PROMPT' });
     if (!res?.ok) throw new Error(res?.error || 'Không tạo được prompt.');
-    await navigator.clipboard.writeText(res.parts?.[0] || res.prompt);
-    if (res.parts?.length > 1) {
-      for (let i = 0; i < res.parts.length; i++) await download(`OnluyenKit-prompt-${i + 1}.txt`, res.parts[i], 'text/plain');
-    }
-    const imageResults = await Promise.allSettled((res.images || []).map(image =>
-      chrome.runtime.sendMessage({
-        action: 'OL_DOWNLOAD_IMAGE',
-        url: image.src,
-        filename: image.filename
-      }).then(result => {
-        if (!result?.ok) throw new Error(result?.error || 'Không tải được ảnh.');
-        return result;
-      })
-    ));
-    const savedImages = imageResults.filter(result => result.status === 'fulfilled').length;
-    const failedImages = imageResults.length - savedImages;
-    $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu.${res.parts?.length > 1 ? ` Đã lưu ${res.parts.length} phần vào Downloads; clipboard chứa phần 1. Gửi từng phần và gộp JSON trước khi nạp.` : ''}${failedImages ? ` Không tải được ${failedImages} ảnh; cần lấy lại ảnh trước khi giải.` : ''}`;
-    showMessage(
-      failedImages
-        ? `Đã sao chép prompt; lưu được ${savedImages}/${imageResults.length} ảnh.`
-        : `Đã sao chép prompt cho ${res.count} câu và lưu ${savedImages} ảnh vào Downloads!`,
-      failedImages ? 'error' : 'success'
-    );
+    await onReady(res);
   } catch (e) {
     showProgressError(e);
   } finally {
     setBusy(false);
   }
-});
+}
+
+$('btnCopyPrompt').addEventListener('click', () => runPromptExport(async res => {
+  await navigator.clipboard.writeText(res.parts?.[0] || res.prompt);
+  const partNote = res.parts?.length > 1
+    ? ` (${res.parts.length} phần, đã chép phần 1; dùng "Tải file" để lấy đủ ${res.parts.length} phần).`
+    : ' vào clipboard.';
+  const imageNote = res.images?.length
+    ? ` Đề có ${res.images.length} ảnh — dùng "Tải file" nếu cần tải ảnh về Downloads.`
+    : '';
+  $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu${partNote}${imageNote}`;
+  showMessage(
+    res.parts?.length > 1
+      ? `Đã sao chép phần 1/${res.parts.length} của prompt (${res.count} câu).`
+      : `Đã sao chép prompt cho ${res.count} câu!`,
+    'success'
+  );
+}));
+
+$('btnDownloadPrompt').addEventListener('click', () => runPromptExport(async res => {
+  const parts = res.parts?.length ? res.parts : [res.prompt];
+  for (let i = 0; i < parts.length; i++) {
+    const filename = parts.length > 1 ? `OnluyenKit-prompt-${i + 1}.txt` : 'OnluyenKit-prompt.txt';
+    await download(filename, parts[i], 'text/plain;charset=utf-8', { saveAs: false });
+  }
+  const imageResults = await Promise.allSettled((res.images || []).map(image =>
+    chrome.runtime.sendMessage({
+      action: 'OL_DOWNLOAD_IMAGE',
+      url: image.src,
+      filename: image.filename
+    }).then(result => {
+      if (!result?.ok) throw new Error(result?.error || 'Không tải được ảnh.');
+      return result;
+    })
+  ));
+  const savedImages = imageResults.filter(result => result.status === 'fulfilled').length;
+  const failedImages = imageResults.length - savedImages;
+  const partText = parts.length > 1 ? `${parts.length} file prompt` : 'file prompt (OnluyenKit-prompt.txt)';
+  const imageText = res.images?.length ? ` và ${savedImages}/${res.images.length} ảnh` : '';
+  $('progressBox').className = `progress-box show${failedImages ? ' warn' : ''}`;
+  $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu và tải ${partText}${imageText} vào Downloads.${failedImages ? ` Không tải được ${failedImages} ảnh; cần lấy lại ảnh trước khi giải.` : ''}`;
+  showMessage(
+    failedImages
+      ? `Đã tải ${partText}; lưu được ${savedImages}/${imageResults.length} ảnh.`
+      : `Đã tải ${partText}${imageText} vào Downloads!`,
+    failedImages ? 'error' : 'success'
+  );
+}));
 
 $('btnSaveDb').addEventListener('click', async () => {
   await updateBotStatus();
@@ -488,9 +513,9 @@ function pageToMarkdown(page) {
   return lines.join('\n');
 }
 
-async function download(filename, content, mime) {
+async function download(filename, content, mime, extra = {}) {
   const response = await chrome.runtime.sendMessage({
-    action: 'OL_DOWNLOAD', filename, content, mime
+    action: 'OL_DOWNLOAD', filename, content, mime, ...extra
   });
   if (!response?.ok) throw new Error(response?.error || 'Không thể tạo file tải xuống.');
 }

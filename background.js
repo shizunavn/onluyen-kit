@@ -74,7 +74,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     chrome.downloads.download({
       url,
       filename: message.filename || 'onluyen-export.txt',
-      saveAs: true
+      conflictAction: message.saveAs === false ? 'uniquify' : undefined,
+      saveAs: message.saveAs !== undefined ? Boolean(message.saveAs) : true
     }).then(id => sendResponse({ ok: true, id }))
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;

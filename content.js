@@ -462,7 +462,7 @@
     const message = report.issues.map(issue => {
       const source = issue.source?.length ? ` Nguồn: ${math.text({ version: 1, segments: issue.source }).slice(0, 240)}.` : '';
       const diff = issue.diagnostic
-        ? ` Khác với lựa chọn ${issue.diagnostic.choiceLabel || issue.label || '?'}: “${issue.diagnostic.leftText}” / “${issue.diagnostic.rightText}”.`
+        ? `${issue.diagnostic.choiceLabel || issue.label ? ` Khác với lựa chọn ${issue.diagnostic.choiceLabel || issue.label}` : ' Khác ở'}: “${issue.diagnostic.leftText}” / “${issue.diagnostic.rightText}”.`
         : '';
       return `${issue.number ? `Câu ${issue.number}${issue.label ? `, ý ${issue.label}` : ''}` : 'Đề'}${issue.id ? ` #${issue.id}` : ''}: ${issue.reason}${source}${diff}`;
     }).join('\n');

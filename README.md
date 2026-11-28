@@ -37,7 +37,7 @@ Extension chạy trực tiếp không cần cài Node.js hay bước build:
 
 | Luồng sử dụng | Cách thao tác trong Popup |
 | :--- | :--- |
-| **1. Prompt cho AI ngoài** | Bấm **Sao chép Prompt AI** (ảnh tự lưu vào `Downloads/Onluyen-Prompt`) → gửi AI → dán JSON kết quả vào ô nhập → bấm **Nạp Database** → **Bắt đầu Tự Điền**. |
+| **1. Prompt cho AI ngoài** | Bấm **Copy Prompt** (chép thẳng vào clipboard) hoặc **Tải file** (lưu file `.txt` kèm ảnh vào `Downloads`) → gửi AI → dán JSON vào ô nhập → bấm **Nạp Database** → **Bắt đầu Tự Điền**. |
 | **2. AI Tự Giải 1-Click** | Thêm API key vào tab **API Key (Gemini)** (Paid chạy `gemini-2.5-pro`, Free chạy `gemini-2.5-flash`) → quay lại tab chính bấm **AI Tự Giải Trực Tiếp**. |
 | **3. Lấy đáp án từ History** | Mở trang Kết quả bài đã làm → bấm **Lấy & Sao chép đáp án** để lưu đáp án kèm ID & nội dung gốc, dùng lại khi làm lại đề bị xáo trộn. |
 

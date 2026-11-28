@@ -154,6 +154,110 @@ const closeChoices = [
 const closeSkip = matcher.verifyChoice(closeChoices, 'x + 1', null, null, { snapshotValid: false });
 assert.notEqual(closeSkip.status, 'equal', 'Never guess when two choices have opposite signs or too close');
 
+// 4b. History JSON with empty math_content.question / answer segments must not raise QUESTION_ID_CONFLICT
+assert.equal(matcher.hasSourceContent({ version: 1, origin: 'source', segments: [] }), false);
+assert.equal(matcher.hasSourceContent({ version: 1, origin: 'source', segments: [{ format: 'text', raw: '\n' }] }), false);
+assert.equal(matcher.hasSourceContent({ version: 1, status: 'incomplete', error: { status: 'incomplete' }, segments: [] }), true);
+
+const imgDataUri = 'data:image/webp;base64,UklGRvwBAABXRUJQVlA4TO8BAAAvQkAUEBchEEjyB3+F';
+const historyLiveQuestions = [
+  {
+    number: 1,
+    sourceId: '12455082',
+    answerType: 'MCQ',
+    prompt: 'Liên kết hóa học là',
+    choices: [
+      { label: 'A', text: 'sự kết hợp giữa các nguyên tử tạo thành phân tử hay tinh thể bền vững hơn.' },
+      { label: 'B', text: 'sự trao đổi hạt nhân nguyên tử.' }
+    ]
+  },
+  {
+    number: 2,
+    sourceId: '12455073',
+    answerType: 'MCQ',
+    prompt: 'Biểu diễn công thức electron đúng là',
+    choices: [
+      { label: 'A', text: '', images: [{ src: 'data:image/webp;base64,AAAA' }] },
+      { label: 'C', text: '', images: [{ src: imgDataUri }] }
+    ]
+  },
+  {
+    number: 3,
+    sourceId: '13072961',
+    answerType: 'TF',
+    prompt: 'Trong tự nhiên về liên kết hóa học:',
+    choices: [
+      { label: 'a', text: 'Liên kết hoá học tạo phân tử bền vững hơn.' },
+      { label: 'b', text: 'Chỉ electron hóa trị tham gia liên kết.' }
+    ]
+  },
+  {
+    number: 4,
+    sourceId: '13072965',
+    answerType: 'SHORT',
+    prompt: 'Số electron lớp ngoài cùng của Al là bao nhiêu?',
+    choices: []
+  }
+];
+const historyExportWithEmptyMeta = [
+  {
+    cau: 1,
+    id: '12455082',
+    loai: 'MCQ',
+    dap_an: 'A',
+    noi_dung_dap_an: 'sự kết hợp giữa các nguyên tử tạo thành phân tử hay tinh thể bền vững hơn.',
+    math_content: {
+      version: 1,
+      question: { version: 1, origin: 'source', segments: [] },
+      answer: {
+        version: 1,
+        origin: 'source',
+        segments: [
+          { format: 'text', raw: '\n' },
+          { format: 'text', raw: 'sự kết hợp giữa các nguyên tử tạo thành phân tử hay tinh thể bền vững hơn.' }
+        ]
+      }
+    }
+  },
+  {
+    cau: 2,
+    id: '12455073',
+    loai: 'MCQ',
+    dap_an: 'C',
+    anh_dap_an: [imgDataUri],
+    math_content: {
+      version: 1,
+      question: { version: 1, origin: 'source', segments: [] },
+      answer: { version: 1, origin: 'source', segments: [] }
+    }
+  },
+  {
+    cau: 3,
+    id: '13072961',
+    loai: 'TF',
+    dap_an: { a: 'Đúng', b: 'Sai' },
+    math_content: {
+      version: 1,
+      question: { version: 1, origin: 'source', segments: [] },
+      statements: {
+        a: { version: 1, origin: 'source', segments: [{ format: 'text', raw: 'Liên kết hoá học tạo phân tử bền vững hơn.' }] },
+        b: { version: 1, origin: 'source', segments: [{ format: 'text', raw: 'Chỉ electron hóa trị tham gia liên kết.' }] }
+      }
+    },
+    noi_dung_cac_y: {
+      a: 'Liên kết hoá học tạo phân tử bền vững hơn.',
+      b: 'Chỉ electron hóa trị tham gia liên kết.'
+    }
+  },
+  { cau: 4, id: '13072965', loai: 'SHORT', dap_an: '3' }
+];
+for (const mode of ['strict', 'bestEffort']) {
+  const resHistory = math.validateExam(historyLiveQuestions, historyExportWithEmptyMeta, { mode });
+  assert.equal(resHistory.ok, true, `History JSON with empty question/answer segments must pass in ${mode}: ${JSON.stringify(resHistory.issues)}`);
+  assert.equal(resHistory.mappings.length, 4);
+  assert.equal(resHistory.mappings[1].answer, 'C');
+}
+
 // 5 & 6. Async checks: waitForConditionQuiet reset, DebugLogger queue, Best-Effort Puppeteer run
 (async () => {
   // 5a. waitForConditionQuiet must reset confirmedAt when predicate flickers false

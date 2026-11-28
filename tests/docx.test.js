@@ -68,7 +68,7 @@ async function mountPopup(browser, contentPage) {
   await popup.exposeFunction('__pageRequest', payload => send(contentPage, payload));
   await popup.evaluate(url => {
     window.__activeTab = { id: 1, url };
-    window.__popupStore = {}; window.__clipboard = ''; window.__requests = [];
+    window.__popupStore = {}; window.__clipboard = ''; window.__requests = []; window.__downloads = [];
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
       writeText: async text => { window.__clipboard = text; }
     } });
@@ -77,7 +77,14 @@ async function mountPopup(browser, contentPage) {
         query: async () => [window.__activeTab],
         sendMessage: async (_id, message) => { __requests.push(message); return __pageRequest(message); }
       },
-      runtime: { getManifest: () => ({ version: 'test' }), onMessage: { addListener() {} }, sendMessage: async () => ({ ok: true }) },
+      runtime: {
+        getManifest: () => ({ version: 'test' }),
+        onMessage: { addListener() {} },
+        sendMessage: async msg => {
+          if (msg?.action === 'OL_DOWNLOAD' || msg?.action === 'OL_DOWNLOAD_IMAGE') window.__downloads.push(msg);
+          return { ok: true };
+        }
+      },
       storage: { local: {
         get: async () => __popupStore,
         set: async values => Object.assign(__popupStore, values),
@@ -136,6 +143,16 @@ async function mountPopup(browser, contentPage) {
     await popup.waitForFunction(() => !document.querySelector('#btnCopyPrompt').disabled);
     assert.match(await popup.$eval('#progressBox', el => el.textContent), /Đã tạo prompt cho 16 câu/);
     assert.ok(await popup.evaluate(() => __clipboard.includes('Ứng xử số và bản quyền')));
+    assert.equal(await popup.evaluate(() => __downloads.length), 0, 'Copy Prompt should not trigger file downloads');
+    await popup.click('#btnDownloadPrompt');
+    await popup.waitForFunction(() => !document.querySelector('#btnDownloadPrompt').disabled);
+    assert.match(await popup.$eval('#progressBox', el => el.textContent), /Đã tạo prompt cho 16 câu và tải file prompt/);
+    const downloaded = await popup.evaluate(() => __downloads);
+    assert.equal(downloaded.length, 1);
+    assert.equal(downloaded[0].action, 'OL_DOWNLOAD');
+    assert.equal(downloaded[0].filename, 'OnluyenKit-prompt.txt');
+    assert.equal(downloaded[0].saveAs, false);
+    assert.ok(downloaded[0].content.includes('Ứng xử số và bản quyền'));
     await popup.$eval('#txtDatabase', (el, answers) => { el.value = JSON.stringify(answers); }, answers);
     await popup.click('#btnSaveDb');
     await popup.waitForFunction(() => /Đã nạp|❌/.test(document.querySelector('#progressBox').textContent));

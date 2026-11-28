@@ -33,6 +33,7 @@
     resolveChoice: matcher.resolveChoice,
     verifyChoice: matcher.verifyChoice,
     signature: matcher.signature,
+    hasSourceContent: matcher.hasSourceContent,
     validateExam: matcher.validateExam,
     matchReport: matcher.matchReport,
     errorCode: matcher.errorCode

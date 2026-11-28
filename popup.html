@@ -170,8 +170,11 @@
       <!-- Chế độ 1: Prompt cho AI ngoài -->
       <section class="card">
         <div class="card-title">Chế độ 1 — Prompt Cho AI Ngoài</div>
-        <p>Sao chép prompt và tự lưu ảnh câu hỏi vào Downloads để đính kèm cho ChatGPT / Claude / Gemini Web, rồi dán JSON vào đây.</p>
-        <button id="btnCopyPrompt" class="btn-primary" style="width: 100%; margin-bottom: 8px;">📋 Sao chép Prompt AI</button>
+        <p>Copy prompt trực tiếp hoặc tải file prompt (.txt) kèm ảnh về Downloads để gửi cho ChatGPT / Claude / Gemini Web, rồi dán JSON vào đây.</p>
+        <div class="grid" style="margin-bottom: 8px;">
+          <button id="btnCopyPrompt" class="btn-primary">📋 Copy Prompt</button>
+          <button id="btnDownloadPrompt">📥 Tải file</button>
+        </div>
         <textarea id="txtDatabase" placeholder='Dán JSON đáp án từ AI vào đây: [{"cau":1,"dap_an":"A"}, ...]'></textarea>
         <div style="display: flex; gap: 8px; margin-top: 6px;">
           <button id="btnSaveDb" style="flex: 1;">💾 Nạp Database</button>

@@ -313,7 +313,9 @@ function validateAndEnrichAnswers(rawAnswers, questions) {
 }
 
 function answerText(entry) {
-  return entry?.math_content?.answer ?? entry?.noi_dung_dap_an_goc ?? entry?.noi_dung_dap_an ?? entry?.answer_text ?? entry?.answerText ?? null;
+  const metaAnswer = entry?.math_content?.answer;
+  return (math.hasSourceContent(metaAnswer) ? metaAnswer : null)
+    ?? entry?.noi_dung_dap_an_goc ?? entry?.noi_dung_dap_an ?? entry?.answer_text ?? entry?.answerText ?? null;
 }
 
 function questionText(entry) {
@@ -322,12 +324,13 @@ function questionText(entry) {
 
 function matchBankAnswers(questions, bankEntries) {
   const byId = new Map();
+  const entryQuestionSource = e => (math.hasSourceContent(e?.math_content?.question) ? e.math_content.question : null) || questionText(e);
   for (const entry of bankEntries) {
     const id = entry.id ?? entry.question_id ?? entry.sourceId;
     if (id == null) continue;
     const key = String(id).replace(/^#/, '');
     const entries = byId.get(key) || [];
-    const fingerprint = e => JSON.stringify([math.sourceFingerprint(e.math_content?.question || questionText(e)), math.sourceFingerprint(answerText(e)),
+    const fingerprint = e => JSON.stringify([math.sourceFingerprint(entryQuestionSource(e)), math.sourceFingerprint(answerText(e)),
       e.id_dap_an ?? null, e.anh_dap_an ?? null,
       answerText(e) ? null : e.dap_an ?? e.answer, e.math_content?.statements ?? e.noi_dung_cac_y ?? null]);
     if (!entries.some(e => fingerprint(e) === fingerprint(entry))) entries.push(entry);
@@ -335,7 +338,9 @@ function matchBankAnswers(questions, bankEntries) {
   }
   const byPrompt = new Map();
   for (const entry of bankEntries) {
-    const key = math.sourceFingerprint(entry.math_content?.question || questionText(entry));
+    const promptSource = entryQuestionSource(entry);
+    if (!math.hasSourceContent(promptSource)) continue;
+    const key = math.sourceFingerprint(promptSource);
     if (!key) continue;
     if (!byPrompt.has(key)) byPrompt.set(key, []);
     byPrompt.get(key).push(entry);
