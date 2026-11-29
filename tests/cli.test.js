@@ -42,6 +42,11 @@ assert.equal(
   historyUrlForTest('https://app.onluyen.vn/school/test/6aa4b2bb490a3ba3d2477f7e'),
   'https://app.onluyen.vn/school/test/history/6aa4b2bb490a3ba3d2477f7e'
 );
+assert.equal(testIdFromUrl('https://app.onluyen.vn/tests/step/6836835d2b05758ed1baaab9'), '6836835d2b05758ed1baaab9');
+assert.equal(
+  historyUrlForTest('https://app.onluyen.vn/tests/step/6836835d2b05758ed1baaab9'),
+  'https://app.onluyen.vn/tests/history/6836835d2b05758ed1baaab9'
+);
 assert.deepEqual(keysAndModelsFromGeminiConfig({
   geminiApiKeys: [' key-a ', 'AQ.auth-key', 'key-a'],
   geminiApiKey: 'key-c',

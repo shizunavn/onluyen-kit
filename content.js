@@ -40,6 +40,7 @@
   const ROUTES = [
     [/\/profile(?:\/|$)/, 'Hồ sơ'],
     [/\/school\/test(?:\/|$)/, 'Bài kiểm tra'],
+    [/\/tests(?:\/|$)/, 'Bài kiểm tra'],
     [/\/school\/student\/assignment(?:\/|$)/, 'Bài tập'],
     [/\/practices(?:\/|$)/, 'Tự luyện'],
     [/\/self-learning(?:\/|$)/, 'Tự học'],
@@ -50,13 +51,17 @@
 
   const SKIP_SELECTORS = [
     'script', 'style', 'noscript', 'svg', 'nav', 'footer',
-    '[aria-hidden="true"]', '.sidebar', 'app-sidebar-school-test', '.answer-sheet',
+    '[aria-hidden="true"]', '.sidebar', 'app-sidebar-school-test', 'app-sidebar-test', '.answer-sheet',
     '[class*="breadcrumb"]', '[class*="chat"]'
   ].join(',');
 
   const QUESTION_SELECTORS = [
     '#test-step-question',
     '.test-step-question',
+    'app-test-step-question-option',
+    'app-test-step-question-true-false',
+    'app-test-step-question-input',
+    'app-test-step-data-standard',
     'app-practice-step-question-option',
     'app-practice-step-question-true-false',
     'app-practice-step-data-question-nonresult',
@@ -84,6 +89,7 @@
   let stagedDatabaseInput = null;
   let preflightRunning = false;
   let validationCancelled = false;
+  let cachedExportAdvice = null;
 
   function restoreExamDatabase(key, revision) {
     return new Promise(resolve => {
@@ -109,6 +115,7 @@
     databaseValidation = null;
     lastMatchReport = null;
     stagedDatabaseInput = null;
+    cachedExportAdvice = null;
     window.__ONLUYEN_RAW_DATA__ = null;
     window.__ONLUYEN_RAW_DATA_SCORE__ = 0;
     parseAndLoadDatabase([]);
@@ -443,6 +450,51 @@
     examSnapshot = null;
     examSnapshotContext = null;
     databaseValidation = null;
+    cachedExportAdvice = null;
+  }
+
+  function summarizeExportAdvice(questions) {
+    const imageCount = promptBuilder.promptImageFiles(questions).length;
+    let partCount = 1;
+    try {
+      const preview = promptBuilder.buildAIPrompt(questions, '0'.repeat(32), { versions: {} });
+      partCount = promptBuilder.splitPrompt(preview.prompt).length;
+    } catch (_error) {
+      partCount = 1;
+    }
+    return {
+      known: true,
+      needDownload: imageCount > 0 || partCount > 1,
+      imageCount,
+      partCount
+    };
+  }
+
+  function getPromptExportAdvice() {
+    const isDocx = adapters.docx.matches();
+    const candidates = examSnapshot
+      || (isDocx ? adapters.docx.extractVisibleQuestions() : parseQuestionsFromRawAPI())
+      || (adapters.stepSchool.sidebarQuestionNumbers().length <= 1 ? extractStructuredTestQuestions() : null);
+
+    if (candidates?.length && candidates.length === expectedExamTotal(candidates) && candidates.every(hasCompleteChoices)) {
+      const cacheKey = [
+        examRevision,
+        activeExamKey,
+        window.__ONLUYEN_RAW_DATA_SCORE__,
+        candidates.length,
+        examSnapshot ? 'snap' : isDocx ? 'docx' : 'api'
+      ].join(':');
+      if (cachedExportAdvice?.cacheKey === cacheKey) return cachedExportAdvice.value;
+      const value = summarizeExportAdvice(candidates);
+      cachedExportAdvice = { cacheKey, value };
+      return value;
+    }
+
+    const visibleHasImages = extractStructuredTestQuestions().some(q => q.images?.length > 0);
+    if (visibleHasImages) {
+      return { known: true, partial: true, needDownload: true, imageCount: null, partCount: null };
+    }
+    return { known: false };
   }
 
   function refreshExamSnapshot(checkRendered = true) {
@@ -1019,6 +1071,7 @@
         dbSize: window.__ONLUYEN_DATABASE_EXPORT__.length,
         botRunning: window.__BOT_RUNNING__ || preflightRunning,
         examKey: activeExamKey,
+        exportAdvice: getPromptExportAdvice(),
         databaseJson: stagedDatabaseInput || databaseExportJson()
       });
       return false;

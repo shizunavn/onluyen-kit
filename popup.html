@@ -110,6 +110,14 @@
     .progress-box.show { display: block; }
     .progress-box.warn { color: #fde68a; border-color: #92400e; background: #2d1b06; }
 
+    .export-hint {
+      margin-bottom: 8px; padding: 7px 9px; border-radius: 8px;
+      border: 1px solid var(--line); background: #081628; color: var(--muted);
+      font-size: 11px; line-height: 1.4;
+    }
+    .export-hint.ok { border-color: #1b6338; background: #0d3820; color: #bbf7d0; }
+    .export-hint.warn { border-color: #92400e; background: #2d1b06; color: #fde68a; }
+
     .history { display: grid; gap: 6px; max-height: 110px; overflow: auto; }
     .history-item { padding: 6px 8px; border-radius: 6px; background: #081628; color: var(--muted); font-size: 10px; }
     .history-item b { display: block; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
@@ -171,6 +179,7 @@
       <section class="card">
         <div class="card-title">Chế độ 1 — Prompt Cho AI Ngoài</div>
         <p>Copy prompt trực tiếp hoặc tải file prompt (.txt) kèm ảnh về Downloads để gửi cho ChatGPT / Claude / Gemini Web, rồi dán JSON vào đây.</p>
+        <div id="promptExportHint" class="export-hint">ℹ️ Bấm <b>Copy Prompt</b> — nếu đề có ảnh hoặc quá dài, hệ thống sẽ báo cần bấm <b>Tải file</b>.</div>
         <div class="grid" style="margin-bottom: 8px;">
           <button id="btnCopyPrompt" class="btn-primary">📋 Copy Prompt</button>
           <button id="btnDownloadPrompt">📥 Tải file</button>

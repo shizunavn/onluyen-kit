@@ -81,9 +81,11 @@
     input.focus();
     pendingShortInputs.set(input, ctx?.getRecordedState ? ctx.getRecordedState() : null);
     setShortAnswerValue(input, value);
+    // /tests/step/* shows a 3s <app-count-down> inside .submit-bar before "Trả lời" unlocks.
+    const timeoutMs = ctx?.completionTimeoutMs || (rootEl.querySelector('.submit-bar app-count-down') ? 7000 : 2500);
     const ok = await domUtils.waitForCondition(
       canComplete,
-      2500,
+      timeoutMs,
       50,
       ctx?.isActive || (() => true)
     );

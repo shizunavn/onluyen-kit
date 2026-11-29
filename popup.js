@@ -2,7 +2,8 @@ const state = {
   tab: null,
   page: null,
   status: null,
-  databaseContext: null
+  databaseContext: null,
+  exportAdvice: null
 };
 
 const $ = id => document.getElementById(id);
@@ -15,7 +16,7 @@ const STORE_SAVED_DB = 'onluyen_saved_db';
 function savedDbStorageKey(url = state.tab?.url) {
   try {
     const parsed = new URL(url || '');
-    const match = parsed.pathname.match(/^\/school\/test\/(?:(?:step|docx|history|result)\/)?([^/]+)/)
+    const match = parsed.pathname.match(/^\/(?:school\/test|tests)\/(?:(?:step|docx|history|result)\/)?([^/]+)/)
       || parsed.pathname.match(/^\/practices\/([^/]+)/);
     const testId = match?.[1];
     return testId ? `${STORE_SAVED_DB}:${testId}` : STORE_SAVED_DB;
@@ -75,6 +76,37 @@ function showProgressError(error) {
   $('progressBox').className = 'progress-box show';
   $('progressBox').textContent = `❌ ${text}`;
   showMessage(text, 'error');
+}
+
+function exportAdviceReasons(advice) {
+  if (!advice) return [];
+  const reasons = [];
+  if (advice.imageCount > 0) reasons.push(`có ${advice.imageCount} ảnh`);
+  else if (advice.partial && advice.needDownload) reasons.push('có ảnh trong đề');
+  if (advice.partCount > 1) reasons.push(`prompt dài chia ${advice.partCount} phần (Copy chỉ chép phần 1)`);
+  return reasons;
+}
+
+function renderPromptExportHint(advice) {
+  const hint = $('promptExportHint');
+  const downloadBtn = $('btnDownloadPrompt');
+  if (!hint || !downloadBtn) return;
+  if (!advice?.known) {
+    hint.className = 'export-hint';
+    hint.textContent = 'ℹ️ Bấm Copy Prompt — hệ thống sẽ kiểm tra và báo rõ có cần Tải file (nếu có ảnh hoặc nhiều phần) hay không.';
+    downloadBtn.classList.remove('btn-accent');
+    return;
+  }
+  if (!advice.needDownload) {
+    hint.className = 'export-hint ok';
+    hint.textContent = '✅ Không cần tải file: Đề không có ảnh và gọn trong 1 phần — chỉ cần bấm Copy Prompt dán cho AI.';
+    downloadBtn.classList.remove('btn-accent');
+    return;
+  }
+  const reasons = exportAdviceReasons(advice).join(' và ') || 'đề có ảnh hoặc quá dài';
+  hint.className = 'export-hint warn';
+  hint.textContent = `⚠️ Cần bấm "Tải file": Đề ${reasons}. Copy Prompt không mang theo file ảnh hoặc phần còn lại.`;
+  downloadBtn.classList.add('btn-accent');
 }
 
 function setBusy(val) {
@@ -141,6 +173,7 @@ async function updateBotStatus() {
   if (!state.tab) {
     $('statusDot').className = 'dot bad';
     $('statusText').textContent = 'Tab hiện tại không phải app.onluyen.vn';
+    renderPromptExportHint(null);
     return;
   }
 
@@ -151,11 +184,14 @@ async function updateBotStatus() {
     const databaseContext = `${state.tab.id}:${res.examKey || savedDbStorageKey(res.url)}`;
     if (state.databaseContext !== databaseContext) {
       state.databaseContext = databaseContext;
+      state.exportAdvice = null;
       state.tab.url = res.url || state.tab.url;
       $('txtDatabase').value = res.databaseJson && res.databaseJson !== '[]' ? res.databaseJson : '';
       $('progressBox').className = 'progress-box';
       $('progressBox').textContent = '';
     }
+    if (res.exportAdvice?.known) state.exportAdvice = res.exportAdvice;
+    renderPromptExportHint(res.exportAdvice?.known ? res.exportAdvice : state.exportAdvice);
 
     $('statusDot').className = 'dot ok';
     $('statusText').textContent = `Đã kết nối · ${res.route || 'Bài kiểm tra'}`;
@@ -210,23 +246,30 @@ async function runPromptExport(onReady) {
 
 $('btnCopyPrompt').addEventListener('click', () => runPromptExport(async res => {
   await navigator.clipboard.writeText(res.parts?.[0] || res.prompt);
-  const partNote = res.parts?.length > 1
-    ? ` (${res.parts.length} phần, đã chép phần 1; dùng "Tải file" để lấy đủ ${res.parts.length} phần).`
-    : ' vào clipboard.';
-  const imageNote = res.images?.length
-    ? ` Đề có ${res.images.length} ảnh — dùng "Tải file" nếu cần tải ảnh về Downloads.`
-    : '';
-  $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu${partNote}${imageNote}`;
-  showMessage(
-    res.parts?.length > 1
-      ? `Đã sao chép phần 1/${res.parts.length} của prompt (${res.count} câu).`
-      : `Đã sao chép prompt cho ${res.count} câu!`,
-    'success'
-  );
+  const imageCount = res.images?.length || 0;
+  const partCount = res.parts?.length || 1;
+  const advice = { known: true, needDownload: imageCount > 0 || partCount > 1, imageCount, partCount };
+  state.exportAdvice = advice;
+  renderPromptExportHint(advice);
+
+  if (advice.needDownload) {
+    const reasons = exportAdviceReasons(advice).join(' và ');
+    $('progressBox').className = 'progress-box show warn';
+    $('progressBox').textContent = `⚠️ Đã tạo prompt cho ${res.count} câu (${partCount > 1 ? `đã chép phần 1/${partCount}` : 'đã chép chữ'}), nhưng BẠN CẦN BẤM "TẢI FILE" (${reasons}) để gửi đủ cho AI.`;
+    showMessage(`Cần bấm "Tải file" vì đề ${reasons}!`, 'info');
+  } else {
+    $('progressBox').className = 'progress-box show';
+    $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu và chép vào clipboard (0 ảnh, 1 phần — KHÔNG cần tải file).`;
+    showMessage(`Đã sao chép đủ ${res.count} câu — không cần tải file!`, 'success');
+  }
 }));
 
 $('btnDownloadPrompt').addEventListener('click', () => runPromptExport(async res => {
   const parts = res.parts?.length ? res.parts : [res.prompt];
+  const imageCount = res.images?.length || 0;
+  const advice = { known: true, needDownload: imageCount > 0 || parts.length > 1, imageCount, partCount: parts.length };
+  state.exportAdvice = advice;
+  renderPromptExportHint(advice);
   for (let i = 0; i < parts.length; i++) {
     const filename = parts.length > 1 ? `OnluyenKit-prompt-${i + 1}.txt` : 'OnluyenKit-prompt.txt';
     await download(filename, parts[i], 'text/plain;charset=utf-8', { saveAs: false });

@@ -539,6 +539,23 @@ function trueFalseRow(key, text, token) {
       catch (error) { return error.message; }
     });
     assert.match(timeoutError, /không phản hồi khi nạp JSON/);
+    await popupPage.evaluate(() => {
+      renderPromptExportHint({ known: false });
+    });
+    assert.equal(await popupPage.$eval('#promptExportHint', el => el.className), 'export-hint');
+    assert.equal(await popupPage.$eval('#btnDownloadPrompt', el => el.classList.contains('btn-accent')), false);
+    await popupPage.evaluate(() => {
+      renderPromptExportHint({ known: true, needDownload: false, imageCount: 0, partCount: 1 });
+    });
+    assert.match(await popupPage.$eval('#promptExportHint', el => el.textContent), /Không cần tải file/);
+    assert.equal(await popupPage.$eval('#promptExportHint', el => el.classList.contains('ok')), true);
+    assert.equal(await popupPage.$eval('#btnDownloadPrompt', el => el.classList.contains('btn-accent')), false);
+    await popupPage.evaluate(() => {
+      renderPromptExportHint({ known: true, needDownload: true, imageCount: 2, partCount: 2 });
+    });
+    assert.match(await popupPage.$eval('#promptExportHint', el => el.textContent), /Cần bấm "Tải file".*2 ảnh.*2 phần/);
+    assert.equal(await popupPage.$eval('#promptExportHint', el => el.classList.contains('warn')), true);
+    assert.equal(await popupPage.$eval('#btnDownloadPrompt', el => el.classList.contains('btn-accent')), true);
     await popupPage.close();
 
     const shuffledEnglishPage = await mount(browser, '<div class="answer-sheet"><button class="option">1</button><button class="option">2</button></div><div id="test-step-question"><div class="question-container"></div></div>');
@@ -1763,6 +1780,174 @@ function trueFalseRow(key, text, token) {
     assert.equal(tfAfterShuffle.cau, 1);
     assert.deepEqual(tfAfterShuffle.dap_an, { a: 'Sai', b: 'Đúng' });
     await apiPage.close();
+
+    // /tests/step/* layout: app-sidebar-test, app-test-step-question-*, div.btn submit-bar,
+    // 3s <app-count-down>, and True/False radios identified by id="true..."/"false..." with value="".
+    const testsStepPage = await mount(browser, `
+      <app-sidebar-test>
+        <div class="progressbar">
+          <div class="progressbar-report">
+            <div class="report-item"><span>0</span></div>
+            <div class="report-item"><span>3</span></div>
+          </div>
+          <div class="progressbar-list">
+            <div class="progressbar-heading">Tổng số câu hỏi</div>
+            <div class="list-item">
+              <div class="item active" id="question-sidebar-0"> 1 </div>
+              <div class="item" id="question-sidebar-1"> 2 </div>
+              <div class="item" id="question-sidebar-2"> 3 </div>
+            </div>
+          </div>
+        </div>
+      </app-sidebar-test>
+      <div class="test-step-question"><app-test-step-data-standard></app-test-step-data-standard></div>
+    `, 'https://app.onluyen.vn/tests/step/6836835d2b05758ed1baaab9');
+    await testsStepPage.evaluate(() => {
+      const host = document.querySelector('app-test-step-data-standard');
+      window.__testsStepState = { q1: null, q2: { a: null, b: null }, q3: '', countdownMs: 2700, timer: null };
+      const markActive = index => {
+        document.querySelectorAll('app-sidebar-test .progressbar-list .list-item .item')
+          .forEach((el, i) => el.classList.toggle('active', i === index));
+      };
+      const renderTestsStep = n => {
+        clearTimeout(window.__testsStepState.timer);
+        markActive(n - 1);
+        if (n === 1) {
+          const selected = window.__testsStepState.q1;
+          host.innerHTML = `
+            <app-test-step-question-option>
+              <div class="step-content"><div id="step" class="mathjax"><div class="question-pane">
+                <div class="question-header"><div class="num"> Câu: 1 <span>#13153797</span></div></div>
+                <div class="question-name"><div class="fadein">Cho hai tập hợp A = {0; 2; 5}, B = {2; 4; 6; 8}. Tìm B \\ A.</div></div>
+                <div class="row text-left options">
+                  <div class="question-option cursor-pointer ${selected === 'A' ? 'highlighed' : ''}"><span class="question-option-label">A</span><div class="question-option-content" id="0"><p>B \\ A = {4; 6; 8}.</p></div></div>
+                  <div class="question-option cursor-pointer ${selected === 'B' ? 'highlighed' : ''}"><span class="question-option-label">B</span><div class="question-option-content" id="1"><p>B \\ A = {0; 5}.</p></div></div>
+                </div>
+              </div></div></div>
+              <div class="submit-bar container-fluid">
+                <div class="btn btn-lg btn-block btn-gray ripple ${selected ? 'btn-primary' : ''}"><span style="visibility: visible;">${selected ? 'Trả lời' : 'Bỏ qua'}</span></div>
+              </div>
+            </app-test-step-question-option>`;
+          host.querySelectorAll('.question-option').forEach(opt => opt.onclick = () => {
+            host.querySelectorAll('.question-option').forEach(o => o.classList.remove('highlighed'));
+            opt.classList.add('highlighed');
+            window.__testsStepState.q1 = opt.querySelector('.question-option-label').textContent.trim();
+            const btn = host.querySelector('.submit-bar .btn');
+            btn.classList.add('btn-primary');
+            btn.innerHTML = '<span style="visibility: visible;">Trả lời</span>';
+          });
+          host.querySelector('.submit-bar .btn').onclick = () => {
+            document.getElementById('question-sidebar-0').classList.add('done');
+            renderTestsStep(2);
+          };
+          return;
+        }
+        if (n === 2) {
+          host.innerHTML = `
+            <app-test-step-question-true-false>
+              <div class="step-content"><div id="step" class="mathjax"><div class="question-pane">
+                <div class="question-header"><div class="num"> Câu: 2 <span>#13153809</span></div></div>
+                <div class="question-name"><div class="fadein"><div class="title">Trong mỗi ý ở câu dưới đây, hãy chọn đúng hoặc sai.</div><div class="content">Xét tính đúng sai của các mệnh đề sau:</div></div></div>
+                <div class="row text-left options"><div class="question-child">
+                  <div class="child-content">
+                    <span class="option-text"><span class="option-char">a) </span><span class="fadein"><p>2 + 2 = 4</p></span></span>
+                    <div class="true-false">
+                      <div><input type="radio" value="" id="true6b0ba00044383f2b734fb8d10"><label for="true6b0ba00044383f2b734fb8d10"> Đúng </label></div>
+                      <div><input type="radio" value="" id="false6b0ba00044383f2b734fb8d10"><label for="false6b0ba00044383f2b734fb8d10"> Sai </label></div>
+                    </div>
+                  </div>
+                  <div class="child-content">
+                    <span class="option-text"><span class="option-char">b) </span><span class="fadein"><p>2 + 3 = 6</p></span></span>
+                    <div class="true-false">
+                      <div><input type="radio" value="" id="true6b0ba00044383f2b734fb8d11"><label for="true6b0ba00044383f2b734fb8d11"> Đúng </label></div>
+                      <div><input type="radio" value="" id="false6b0ba00044383f2b734fb8d11"><label for="false6b0ba00044383f2b734fb8d11"> Sai </label></div>
+                    </div>
+                  </div>
+                </div></div>
+              </div></div></div>
+              <div class="submit-bar container-fluid">
+                <div class="btn btn-lg btn-block btn-gray ripple"><span style="visibility: visible;">Bỏ qua</span></div>
+              </div>
+            </app-test-step-question-true-false>`;
+          host.querySelectorAll('.child-content').forEach((row, idx) => {
+            const radios = [...row.querySelectorAll('input[type="radio"]')];
+            radios.forEach(radio => radio.addEventListener('click', () => {
+              radios.forEach(other => { if (other !== radio) other.checked = false; });
+              window.__testsStepState.q2[idx === 0 ? 'a' : 'b'] = radio.id.startsWith('true') ? 'Đúng' : 'Sai';
+              if (window.__testsStepState.q2.a && window.__testsStepState.q2.b) {
+                const btn = host.querySelector('.submit-bar .btn');
+                btn.classList.add('btn-primary');
+                btn.innerHTML = '<span style="visibility: visible;">Trả lời</span>';
+              }
+            }));
+          });
+          host.querySelector('.submit-bar .btn').onclick = () => {
+            document.getElementById('question-sidebar-1').classList.add('done');
+            renderTestsStep(3);
+          };
+          return;
+        }
+        host.innerHTML = `
+          <app-test-step-question-input>
+            <div class="step-content"><div id="step" class="mathjax"><div class="question-pane">
+              <div class="question-header"><div class="num"> Câu: 3 <span>#13153814</span></div></div>
+              <div class="question-name template-23 template-default"><app-dynamic-html><div class="fadein">
+                <div class="title">Điền đáp án thích hợp vào ô trống</div>
+                <div class="content">Có bao nhiêu giá trị nguyên x thỏa mãn x = 5?</div>
+                <div class="answer-input"><div class="line"><strong>Đáp án: </strong><input class="can-resize-second" id="mathplay-answer-1" type="text"></div></div>
+              </div></app-dynamic-html></div>
+            </div></div></div>
+            <div class="submit-bar container-fluid">
+              <div class="btn btn-lg btn-block btn-gray ripple btn-primary"><app-count-down><div id="countdown"><div id="countdown-number">3</div></div></app-count-down></div>
+            </div>
+          </app-test-step-question-input>`;
+        host.querySelector('input.can-resize-second').oninput = e => {
+          window.__testsStepState.q3 = e.target.value;
+        };
+        window.__testsStepState.timer = setTimeout(() => {
+          const btn = host.querySelector('.submit-bar .btn');
+          if (btn) btn.innerHTML = '<span style="visibility: visible;">Trả lời</span>';
+        }, window.__testsStepState.countdownMs);
+        host.querySelector('.submit-bar .btn').onclick = () => {
+          if (host.querySelector('app-count-down')) return;
+          document.getElementById('question-sidebar-2').classList.add('done');
+          host.querySelector('.submit-bar .btn').innerHTML = '<span style="visibility: visible;">Kết thúc</span>';
+        };
+      };
+      document.querySelectorAll('app-sidebar-test .progressbar-list .list-item .item').forEach((item, index) => {
+        item.onclick = () => renderTestsStep(index + 1);
+      });
+      renderTestsStep(1);
+    });
+    const testsStepPing = await send(testsStepPage, { action: 'OL_PING' });
+    assert.equal(testsStepPing.qCount, 3);
+    assert.equal(testsStepPing.examKey, 'onluyen_saved_db:6836835d2b05758ed1baaab9');
+    assert.equal(testsStepPing.exportAdvice.known, false);
+    const testsStepPrompt = await send(testsStepPage, { action: 'OL_GET_AI_PROMPT' });
+    assert.equal(testsStepPrompt.ok, true, testsStepPrompt.error);
+    assert.equal(testsStepPrompt.count, 3);
+    assert.match(testsStepPrompt.prompt, /ID câu: 13153797[\s\S]*ID câu: 13153809[\s\S]*ID câu: 13153814/);
+    assert.equal(await testsStepPage.$eval('.question-header .num', el => el.textContent.trim()), 'Câu: 1 #13153797');
+    const testsStepPingAfter = await send(testsStepPage, { action: 'OL_PING' });
+    assert.deepEqual(testsStepPingAfter.exportAdvice, { known: true, needDownload: false, imageCount: 0, partCount: 1 });
+    const testsStepSnapshot = testsStepPrompt.prompt.match(/snapshot_id: ([a-f0-9]+)/)[1];
+    const testsStepAnswers = [
+      { cau: 1, id: '13153797', loai: 'MCQ', dap_an: 'A', snapshot_id: testsStepSnapshot },
+      { cau: 2, id: '13153809', loai: 'TF', dap_an: { a: 'Đúng', b: 'Sai' }, snapshot_id: testsStepSnapshot },
+      { cau: 3, id: '13153814', loai: 'SHORT', dap_an: '1', snapshot_id: testsStepSnapshot }
+    ];
+    const testsStepLoaded = await send(testsStepPage, { action: 'OL_LOAD_DATABASE', json: testsStepAnswers });
+    assert.equal(testsStepLoaded.ok, true, testsStepLoaded.error);
+    assert.equal((await send(testsStepPage, { action: 'OL_START_BOT' })).ok, true);
+    await testsStepPage.waitForFunction(() => !window.__BOT_RUNNING__);
+    assert.deepEqual(await testsStepPage.evaluate(() => (__runtimeMessages || []).filter(m => m.action === 'BOT_ERROR')), []);
+    assert.equal(await testsStepPage.$$eval('app-sidebar-test .progressbar-list .list-item .item.done', els => els.length), 3);
+    assert.deepEqual(await testsStepPage.evaluate(() => [window.__testsStepState.q1, window.__testsStepState.q2, window.__testsStepState.q3]), [
+      'A',
+      { a: 'Đúng', b: 'Sai' },
+      '1'
+    ]);
+    await testsStepPage.close();
 
     console.log('OK: DOM, API, Practices, History answers, and verified page-transition fixtures passed!');
   } finally {

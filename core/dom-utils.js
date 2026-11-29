@@ -39,7 +39,7 @@
   function testIdFromUrl(url) {
     try {
       const path = new URL(url || (typeof location !== 'undefined' ? location.href : ''), 'https://app.onluyen.vn').pathname;
-      const match = path.match(/^\/school\/test\/(?:(?:step|docx|history|result)\/)?([^/?#]+)/i)
+      const match = path.match(/^\/(?:school\/test|tests)\/(?:(?:step|docx|history|result)\/)?([^/?#]+)/i)
         || path.match(/^\/practices\/([^/?#]+)/i);
       return match?.[1] || null;
     } catch (_error) {

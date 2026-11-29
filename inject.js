@@ -45,6 +45,16 @@
     }
   }
 
+  function isMonitoredTestApiUrl(url) {
+    const value = String(url || '');
+    // /api/tests/questions/detail/<testId>/<questionId> loads one question per step;
+    // emitting it during DOM collection would look like exam drift.
+    if (/\/tests\/questions\/detail\//i.test(value)) return false;
+    return value.includes('/school-online/assignment/doing/')
+      || value.includes('/check-assign/doing/')
+      || value.includes('/tests/');
+  }
+
   // 1. Hook XMLHttpRequest
   const originalXhrOpen = XMLHttpRequest.prototype.open;
   const originalXhrSend = XMLHttpRequest.prototype.send;
@@ -57,8 +67,7 @@
   XMLHttpRequest.prototype.send = function() {
     this.addEventListener('load', function() {
       try {
-        const url = String(this._ol_url || '');
-        if (url.includes('/school-online/assignment/doing/') || url.includes('/check-assign/doing/') || url.includes('/tests/')) {
+        if (isMonitoredTestApiUrl(this._ol_url)) {
           if (this.responseText) {
             const parsed = JSON.parse(this.responseText);
             if (isQuestionData(parsed)) {
@@ -77,7 +86,7 @@
     const response = await originalFetch.apply(this, args);
     try {
       const url = String(args[0]?.url || args[0] || '');
-      if (url.includes('/school-online/assignment/doing/') || url.includes('/check-assign/doing/') || url.includes('/tests/')) {
+      if (isMonitoredTestApiUrl(url)) {
         const clone = response.clone();
         clone.json().then(data => {
           if (isQuestionData(data)) {

@@ -139,13 +139,18 @@ function readLinks(filePath) {
 }
 
 function testIdFromUrl(url) {
-  return new URL(url).pathname.match(/\/school\/test\/(?:(?:step|docx|history|result)\/)?([^/?#]+)/i)?.[1] || null;
+  const path = new URL(url).pathname;
+  return path.match(/\/(?:school\/test|tests)\/(?:(?:step|docx|history|result)\/)?([^/?#]+)/i)?.[1]
+    || path.match(/\/practices\/([^/?#]+)/i)?.[1]
+    || null;
 }
 
 function historyUrlForTest(url) {
   const parsed = new URL(url);
   const testId = testIdFromUrl(url);
-  return testId ? `${parsed.origin}/school/test/history/${testId}` : null;
+  if (!testId) return null;
+  const base = /^\/tests\//i.test(parsed.pathname) ? '/tests' : '/school/test';
+  return `${parsed.origin}${base}/history/${testId}`;
 }
 
 function cachePath(...parts) {
@@ -623,17 +628,18 @@ async function login(page, credentialState) {
 }
 
 async function enterTest(page) {
+  const activeStepSelector = '#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id]';
   try {
-    await page.waitForFunction(() => {
-      if (document.querySelector('#test-step-question, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id]')) return true;
+    await page.waitForFunction(selector => {
+      if (document.querySelector(selector)) return true;
       return Array.from(document.querySelectorAll('button, a, [role="button"], .btn-test')).some(element =>
         /^(làm bài|bắt đầu|bắt đầu làm bài|tiếp tục|tiếp tục làm bài|vào làm|làm lại)$/i.test((element.innerText || '').replace(/\s+/g, ' ').trim())
       );
-    }, { timeout: 30000 });
+    }, { timeout: 30000 }, activeStepSelector);
   } catch (_error) {}
 
   for (let attempt = 0; attempt < 4; attempt++) {
-    if (await page.$('#test-step-question, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id]')) return;
+    if (await page.$(activeStepSelector)) return;
     const clicked = await page.evaluate(() => {
       const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], .btn-test'));
       const target = candidates.find(element => {
@@ -660,10 +666,10 @@ async function enterTest(page) {
       confirm?.click();
     });
     try {
-      await page.waitForSelector('#test-step-question, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id]', { timeout: 12000 });
+      await page.waitForSelector(activeStepSelector, { timeout: 12000 });
     } catch (_error) {}
   }
-  if (!await page.$('#test-step-question, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id]')) {
+  if (!await page.$(activeStepSelector)) {
     throw new Error('Link chưa mở được giao diện làm bài. Hãy dùng link bài test hoặc link /school/test/step/.');
   }
 }
@@ -673,13 +679,13 @@ async function collectDomQuestion(page) {
   return page.evaluate(() => {
     const math = window.OnluyenMath;
     const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
-    const root = document.querySelector('#test-step-question .question-container, app-practice-step-question-option, app-practice-step-question-true-false');
+    const root = document.querySelector('#test-step-question .question-container, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false');
     if (!root) return null;
     const numberText = clean(root.querySelector('.question-info .num, .question-header .num')?.innerText);
     const questionId = clean(root.querySelector('.question-id')?.innerText);
     const promptElement = root.querySelector('.question-name') || root.querySelector('.question-text');
     const prompt = math.text(promptElement);
-    const tfRows = Array.from(root.querySelectorAll('.child-content')).filter(row => row.querySelector('input[value="true"], input[value="false"]'));
+    const tfRows = Array.from(root.querySelectorAll('.child-content')).filter(row => row.querySelector('.true-false input[type="radio"], input[value="true"], input[value="false"]'));
     const shortInput = root.querySelector('.answer-input input[type="text"], input.can-resize-second, input[config-typeaction]');
     const answerType = tfRows.length ? 'TF' : shortInput ? 'SHORT' : 'MCQ';
     const choices = answerType === 'TF'
@@ -713,7 +719,7 @@ async function collectDomQuestion(page) {
 
 async function collectQuestionsFromDom(page) {
   const numbers = await page.evaluate(() => {
-    const selectors = '.answer-sheet .option, app-sidebar-school-test .option';
+    const selectors = '.answer-sheet .option, app-sidebar-school-test .option, app-sidebar-test .progressbar-list .list-item .item';
     return [...new Set(Array.from(document.querySelectorAll(selectors))
       .filter(element => /^\d+$/.test((element.innerText || '').trim()))
       .map(element => Number(element.innerText.trim())))]
@@ -724,7 +730,7 @@ async function collectQuestionsFromDom(page) {
   const questions = [];
   for (const number of targets) {
     await page.evaluate(targetNumber => {
-      const candidates = Array.from(document.querySelectorAll('.answer-sheet .option, app-sidebar-school-test .option'));
+      const candidates = Array.from(document.querySelectorAll('.answer-sheet .option, app-sidebar-school-test .option, app-sidebar-test .progressbar-list .list-item .item'));
       candidates.find(element => (element.innerText || '').trim() === String(targetNumber))?.click();
     }, number);
     await page.waitForFunction(expected => {
@@ -739,7 +745,7 @@ async function collectQuestionsFromDom(page) {
 
 async function domQuestionCount(page) {
   return page.evaluate(() => {
-    const selectors = '.answer-sheet .option, app-sidebar-school-test .option';
+    const selectors = '.answer-sheet .option, app-sidebar-school-test .option, app-sidebar-test .progressbar-list .list-item .item';
     const numbers = [...new Set(Array.from(document.querySelectorAll(selectors))
       .filter(element => /^\d+$/.test((element.innerText || '').trim()))
       .map(element => Number(element.innerText.trim())))]
@@ -749,12 +755,12 @@ async function domQuestionCount(page) {
 }
 
 async function getQuestions(page) {
-  // Trên trang school/test, API câu hiện tại thường đến trước phiếu trả lời.
+  // Trên trang school/test và tests/step, API câu hiện tại thường đến trước phiếu trả lời.
   // Chờ phiếu render để không nhầm payload 1 câu tạm thời là toàn bộ đề.
-  if (/\/school\/test\/step\//.test(new URL(page.url()).pathname)) {
+  if (/\/(?:school\/test|tests)\/step\//.test(new URL(page.url()).pathname)) {
     try {
       await page.waitForFunction(() => {
-        const selectors = '.answer-sheet .option, app-sidebar-school-test .option';
+        const selectors = '.answer-sheet .option, app-sidebar-school-test .option, app-sidebar-test .progressbar-list .list-item .item';
         return Array.from(document.querySelectorAll(selectors))
           .filter(element => /^\d+$/.test((element.innerText || '').trim())).length > 1;
       }, { timeout: 6000 });
@@ -889,7 +895,7 @@ async function inspectTestStatus(page) {
     await page.waitForFunction(() => {
       const text = document.body?.innerText || '';
       return /Bài tập đã được hoàn thành|Điểm số/i.test(text)
-        || !!document.querySelector('#test-step-question, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .btn-test');
+        || !!document.querySelector('#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .btn-test');
     }, { timeout: 15000 });
   } catch (_error) {}
   return page.evaluate(() => {

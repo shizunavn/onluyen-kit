@@ -22,12 +22,29 @@
     ? require('./mathplay')
     : root.OnluyenKit?.adapters?.mathplay;
 
+  const SIDEBAR_OPTION_SELECTOR = [
+    '.answer-sheet .option',
+    'app-sidebar-school-test .option',
+    'app-sidebar-test .progressbar-list .list-item .item'
+  ].join(', ');
+
+  const QUESTION_CONTAINER_SELECTORS = [
+    '#test-step-question .question-container',
+    'app-test-step-question-option',
+    'app-test-step-question-true-false',
+    'app-test-step-question-input',
+    'app-practice-step-question-option',
+    'app-practice-step-question-true-false',
+    'app-practice-step-data-question-nonresult',
+    'app-practice-step-question-judge'
+  ].join(',');
+
   function matches() {
     return true;
   }
 
   function questionNavigationOptions() {
-    return [...document.querySelectorAll('.answer-sheet .option, app-sidebar-school-test .option')]
+    return [...document.querySelectorAll(SIDEBAR_OPTION_SELECTOR)]
       .filter(domUtils.isVisible)
       .filter(el => /^[1-9]\d*$/.test(domUtils.cleanText(el.innerText)));
   }
@@ -51,19 +68,15 @@
   }
 
   function getCurrentQuestionRoot() {
-    const visibleContainer = [...document.querySelectorAll([
-      '#test-step-question .question-container',
-      'app-practice-step-question-option',
-      'app-practice-step-question-true-false',
-      'app-practice-step-data-question-nonresult',
-      'app-practice-step-question-judge'
-    ].join(','))].find(domUtils.isVisible);
+    const visibleContainer = [...document.querySelectorAll(QUESTION_CONTAINER_SELECTORS)].find(domUtils.isVisible);
     const rootEl = visibleContainer
       || document.querySelector('#test-step-question')
+      || document.querySelector('.test-step-question')
+      || document.querySelector('app-test-step-data-standard')
       || document.querySelector('.question-container')
       || document;
     if (rootEl !== document && !rootEl.querySelector('.submit-bar')) {
-      const scope = rootEl.parentElement?.closest('#test-step-question, .question-container');
+      const scope = rootEl.parentElement?.closest('#test-step-question, .test-step-question, app-test-step-data-standard, .question-container');
       if (scope?.querySelector('.submit-bar')) return scope;
     }
     return rootEl;
@@ -106,13 +119,7 @@
   }
 
   function extractVisibleQuestions() {
-    const roots = [...document.querySelectorAll([
-      '#test-step-question .question-container',
-      'app-practice-step-question-option',
-      'app-practice-step-question-true-false',
-      'app-practice-step-data-question-nonresult',
-      'app-practice-step-question-judge'
-    ].join(','))];
+    const roots = [...document.querySelectorAll(QUESTION_CONTAINER_SELECTORS)];
 
     return roots
       .filter(domUtils.isVisible)
@@ -238,6 +245,17 @@
     return [...rootEl.querySelectorAll('.true-false')].filter(hasTrueFalseRadio);
   }
 
+  function trueFalseRadioValue(input, row) {
+    const byValue = domUtils.truthValue(input?.value);
+    if (byValue !== null) return byValue;
+    const id = String(input?.id || '');
+    if (/^true/i.test(id)) return true;
+    if (/^false/i.test(id)) return false;
+    const labelSelector = id ? `label[for="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"')}"]` : null;
+    const label = labelSelector && row?.querySelector(labelSelector);
+    return domUtils.truthValue(label?.innerText || input?.closest('div, label')?.innerText);
+  }
+
   function trueFalseAnswerPlan(rootEl, answerEntry, qNum) {
     const rows = getTrueFalseRows(rootEl);
     const rowsByKey = new Map(rows.map((row, index) => [
@@ -257,7 +275,7 @@
         throw new Error(`Câu ${qNum}, ý ${key}: không khớp duy nhất công thức Đúng/Sai.`);
       }
       const expected = domUtils.truthValue(value);
-      const radio = [...candidates[0].querySelectorAll('input[type="radio"]')].find(input => domUtils.truthValue(input.value) === expected);
+      const radio = [...candidates[0].querySelectorAll('input[type="radio"]')].find(input => trueFalseRadioValue(input, candidates[0]) === expected);
       if (expected === null || !radio) throw new Error(`Câu ${qNum}, ý ${key}: thiếu lựa chọn Đúng/Sai.`);
       used.add(candidates[0]);
       planned.push(radio);
@@ -288,17 +306,28 @@
     return typeof answerEntry.answer === 'string' && recordedMcqAnswerMatches(rootEl, answerEntry, validation);
   }
 
+  function submitBarControls(rootEl) {
+    // /tests/step/* renders .submit-bar controls as <div class="btn ..."> with a 3s <app-count-down>.
+    return [...rootEl.querySelectorAll('.submit-bar button, .submit-bar .btn, button')]
+      .filter(domUtils.isVisible);
+  }
+
+  function isSubmitControlDisabled(button) {
+    return !!button.disabled
+      || button.classList.contains('disabled')
+      || button.getAttribute('aria-disabled') === 'true'
+      || !!button.querySelector('app-count-down');
+  }
+
   function findAnswerButton(includeDisabled = false) {
     const rootEl = getCurrentQuestionRoot();
-    return [...rootEl.querySelectorAll('.submit-bar button, button')]
-      .filter(domUtils.isVisible)
-      .find(button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && (includeDisabled || !button.disabled)) || null;
+    return submitBarControls(rootEl)
+      .find(button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && (includeDisabled || !isSubmitControlDisabled(button))) || null;
   }
 
   function findSkipButton(includeDisabled = false) {
-    return [...getCurrentQuestionRoot().querySelectorAll('.submit-bar button, button')]
-      .filter(domUtils.isVisible)
-      .find(button => /^bỏ qua$/i.test(domUtils.cleanText(button.innerText)) && (includeDisabled || !button.disabled)) || null;
+    return submitBarControls(getCurrentQuestionRoot())
+      .find(button => /^bỏ qua$/i.test(domUtils.cleanText(button.innerText)) && (includeDisabled || !isSubmitControlDisabled(button))) || null;
   }
 
   function findCompletionButton(answerEntry, validation) {
@@ -316,8 +345,7 @@
 
   function isFinalAnswerRecorded() {
     const rootEl = getCurrentQuestionRoot();
-    return [...rootEl.querySelectorAll('.submit-bar button, button')]
-      .filter(domUtils.isVisible)
+    return submitBarControls(rootEl)
       .some(button => /^(kết thúc|hoàn thành|finish)$/i.test(domUtils.cleanText(button.innerText)));
   }
 
@@ -336,7 +364,7 @@
         `câu=${currentQuestionNumber()}/${answerEntry.q} id=${currentQuestionSourceId() || 'không'}`,
         `loại=SHORT cần=${domUtils.cleanText(answerEntry.answer)}`,
         `ô nhập=giá trị ${domUtils.cleanText(shortInput.value) || 'trống'}`,
-        `nút=${[...rootEl.querySelectorAll('button')].filter(domUtils.isVisible).map(b => domUtils.cleanText(b.innerText)).filter(Boolean).join(' | ') || 'không có'}`
+        `nút=${submitBarControls(rootEl).map(b => domUtils.cleanText(b.innerText)).filter(Boolean).join(' | ') || 'không có'}`
       ].join('; ');
     }
     const options = mcqOptionElements(rootEl);
@@ -345,8 +373,7 @@
       .filter(Boolean)
       .join(',') || 'không có';
     const template = rootEl.querySelector('app-test-school-question-mathplay, .select-item') ? 'MathPlay' : 'regular';
-    const buttons = [...rootEl.querySelectorAll('button')]
-      .filter(domUtils.isVisible)
+    const buttons = submitBarControls(rootEl)
       .map(b => domUtils.cleanText(b.innerText))
       .filter(Boolean)
       .join(' | ') || 'không có';
@@ -485,6 +512,11 @@
       for (const radio of missing) {
         ctx.assertCurrent();
         radio.click();
+        if (!radio.checked && radio.id) {
+          const row = radio.closest('.child-content, tr, .true-false');
+          const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(radio.id) : radio.id.replace(/"/g, '\\"');
+          row?.querySelector(`label[for="${safeId}"]`)?.click();
+        }
       }
       return { ok: true, changed: missing.length > 0 };
     }
@@ -528,7 +560,11 @@
     ctx.debugLogger.log(`câu ${i}: mở › id=${currentQuestionSourceId() || 'không'} loại=${answerEntry.type || 'MCQ'} đã làm=${String(questionRecordedState(i))}`);
 
     const currentRoot = getCurrentQuestionRoot();
-    const selection = await clickSelectionForQuestion(i, answerEntry, guardCtx);
+    const hasCountdown = !!currentRoot.querySelector('.submit-bar app-count-down');
+    const selection = await clickSelectionForQuestion(i, answerEntry, {
+      ...guardCtx,
+      completionTimeoutMs: hasCountdown ? 7000 : undefined
+    });
     if (!selection.ok) {
       ctx.debugLogger.log(`câu ${i}: clickOptionForCurrentQuestion=false › ${selectionDebugSummary(currentRoot, answerEntry)}`);
       if (answerEntry.type === 'SHORT' && mathplay.shortAnswerMatches(getCurrentQuestionRoot(), answerEntry)) {
@@ -544,9 +580,9 @@
       () => findCompletionButton(answerEntry, ctx.validation),
       {
         quietMs: 250,
-        timeoutMs: 4000,
+        timeoutMs: hasCountdown || getCurrentQuestionRoot().querySelector('.submit-bar app-count-down') ? 7000 : 4000,
         guard: ctx.isActive,
-        immediateIf: button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && !button.disabled
+        immediateIf: button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && !isSubmitControlDisabled(button)
       }
     );
     if (!answerButton) {
