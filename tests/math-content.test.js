@@ -157,6 +157,18 @@ cases.different.push(
 );
 cases.incomplete.push(String.raw`A={x∈\mathbb{R}|3≤x<7`);
 cases.unsupported.push(String.raw`A={x∈\unknown{R}|3≤x<7}.`);
+
+const vectorStarMathml = '<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">|</mo><mover><mrow><mi>C</mi><mi>A</mi></mrow><mo>→</mo></mover><mo>−</mo><mover><mrow><mi>H</mi><mi>C</mi></mrow><mo>→</mo></mover><mo data-mjx-texclass="CLOSE">|</mo></mrow><mo>=</mo><mstyle displaystyle="true" scriptlevel="0"><mfrac><mrow><mi>a</mi><msqrt><mi>b</mi></msqrt></mrow><mi>c</mi></mfrac></mstyle><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mi>b</mi><mo>,</mo><mi>c</mi><mo>∈</mo><mrow data-mjx-texclass="ORD"><msup><mi mathvariant="double-struck">N</mi><mo mathvariant="double-struck">∗</mo></msup></mrow><mo data-mjx-texclass="CLOSE">)</mo></mrow></math>';
+const vectorStarPrompt = math.toPromptContent(vectorStarMathml);
+assert.equal(vectorStarPrompt.ok, true);
+assert.deepEqual(vectorStarPrompt.diagnostics, []);
+assert.doesNotMatch(vectorStarPrompt.text, /\[MathML\]/);
+assert.equal(vectorStarPrompt.text, String.raw`\(|\vec{CA}-\vec{HC}|=\frac{a\sqrt{b}}{c}(b,c∈\mathbb{N}^{*})\)`);
+cases.equal.push(
+  [vectorStarMathml, String.raw`$|\vec{CA}-\vec{HC}|=\frac{a\sqrt{b}}{c}(b,c\in\mathbb{N}^*)$`],
+  [vectorStarMathml, String.raw`$|\vec{CA}-\vec{HC}|=\frac{a\sqrt{b}}{c}(b,c\in\mathbb{N}^\ast)$`],
+  [vectorStarMathml, vectorStarPrompt.text]
+);
 // Adding commands must not erase set delimiters or change argument structure.
 cases.equal.push(
   ['A={-5;-4;-3;-2;-1;0;1}.', String.raw`A={-5;-4;-3;-2;-1;0;\mathrm{1}}.`],
