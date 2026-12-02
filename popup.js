@@ -355,7 +355,7 @@ $('btnAiSolve').addEventListener('click', async () => {
     $('txtDatabase').value = normalizedJson;
     await chrome.storage.local.set({ [savedDbStorageKey()]: normalizedJson });
     $('progressBox').className = `progress-box show${res.partial ? ' warn' : ''}`;
-    $('progressBox').textContent = `✅ AI đã giải xong! Đã nạp ${res.dbCount}${res.totalQuestions ? `/${res.totalQuestions}` : ''} câu${res.imageCount ? ` cùng ${res.imageCount} ảnh` : ''} bằng model ${res.model} (${res.isPaid ? 'Paid Pro' : 'Free Flash'}).${skippedSummary(res.skipped)}`;
+    $('progressBox').textContent = `✅ AI đã giải xong! Đã nạp ${res.dbCount}${res.totalQuestions ? `/${res.totalQuestions}` : ''} câu${res.imageCount ? ` cùng ${res.imageCount} ảnh` : ''} bằng model ${res.model} (${res.isPaid ? 'Paid Key' : 'Free Key'}).${skippedSummary(res.skipped)}`;
     showMessage(`Hoàn tất! AI giải được ${res.dbCount} câu hỏi.`, 'success');
     updateBotStatus();
   } catch (e) {

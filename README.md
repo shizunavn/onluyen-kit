@@ -14,7 +14,7 @@
 
 - **Đọc đề nguyên bản:** Thu thập cả câu hỏi, hình ảnh và công thức Toán/Lý (LaTeX/MathML) mà không làm biến dạng văn bản Tiếng Anh hay câu hỏi nhiều phần tư liệu.
 - **Hỗ trợ đầy đủ các dạng bài Onluyen:** Trắc nghiệm (`MCQ`), Đúng/Sai (`TF`), Trả lời ngắn (`SHORT` trên MathPlay), bài thi toàn trang (`/school/test/docx/…`) và Tự luyện (`/practices/…`).
-- **2 luồng giải AI linh hoạt:** Gọi trực tiếp **Gemini API** (`gemini-2.5-pro` / `gemini-2.5-flash`) với key pool cá nhân, hoặc **Sao chép Prompt AI** kèm ảnh để dùng với ChatGPT, Claude, Gemini Web.
+- **2 luồng giải AI linh hoạt:** Gọi trực tiếp **Gemini API** (`gemini-4-neon` / `gemini-4-hydrogen`) với key pool cá nhân, hoặc **Sao chép Prompt AI** kèm ảnh để dùng với ChatGPT, Claude, Gemini Web.
 - **Chống đảo đáp án:** Khớp bằng `snapshot_id`, ID câu/ID lựa chọn và nội dung cấu trúc; có thể trích xuất đáp án chuẩn trực tiếp từ trang Kết quả/History đã chấm.
 - **An toàn mặc định (Best-Effort):** Tự động cô lập câu lỗi/thiếu đáp án để điền trọn các câu hợp lệ còn lại và báo rõ danh sách câu cần tự kiểm tra. Extension **không bao giờ tự bấm Nộp bài**.
 
@@ -38,7 +38,7 @@ Extension chạy trực tiếp không cần cài Node.js hay bước build:
 | Luồng sử dụng | Cách thao tác trong Popup |
 | :--- | :--- |
 | **1. Prompt cho AI ngoài** | Bấm **Copy Prompt** (chép thẳng vào clipboard) hoặc **Tải file** (lưu file `.txt` kèm ảnh vào `Downloads`) → gửi AI → dán JSON vào ô nhập → bấm **Nạp Database** → **Bắt đầu Tự Điền**. |
-| **2. AI Tự Giải 1-Click** | Thêm API key vào tab **API Key (Gemini)** (Paid chạy `gemini-2.5-pro`, Free chạy `gemini-2.5-flash`) → quay lại tab chính bấm **AI Tự Giải Trực Tiếp**. |
+| **2. AI Tự Giải 1-Click** | Thêm API key vào tab **API Key (Gemini)** (Paid chạy `gemini-4-neon` → `gemini-4-hydrogen`; Free chạy `gemini-4-hydrogen` → `gemini-3.8-flash`) → quay lại tab chính bấm **AI Tự Giải Trực Tiếp**. |
 | **3. Lấy đáp án từ History** | Mở trang Kết quả bài đã làm → bấm **Lấy & Sao chép đáp án** để lưu đáp án kèm ID & nội dung gốc, dùng lại khi làm lại đề bị xáo trộn. |
 
 **Công cụ chẩn đoán & học tập đi kèm:**

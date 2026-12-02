@@ -15,8 +15,8 @@
     ? require('./prompt-builder')
     : root.OnluyenKit?.promptBuilder;
 
-  const PAID_MODELS = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-flash-preview'];
-  const FREE_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview'];
+  const PAID_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen'];
+  const FREE_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
   const GEMINI_V1BETA_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
   const STORE_PAID = 'onluyen_paid_keys';
@@ -85,6 +85,16 @@
       : fallbackMs;
   }
 
+  function buildGenerationConfig(model) {
+    // Gemini 4 ignores/rejects custom sampling params and uses output budget for default high thinking.
+    const isGemini4 = /^gemini-4/i.test(String(model || ''));
+    return {
+      ...(isGemini4 ? {} : { temperature: 0.1 }),
+      maxOutputTokens: isGemini4 ? 65536 : 8192,
+      responseMimeType: 'application/json'
+    };
+  }
+
   async function callGeminiApiRaw(apiKey, model, promptText, imageParts = []) {
     const url = `${GEMINI_V1BETA_BASE}/${encodeURIComponent(model)}:generateContent`;
     const body = {
@@ -94,11 +104,7 @@
           parts: [{ text: promptText }, ...imageParts]
         }
       ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 8192,
-        responseMimeType: 'application/json'
-      }
+      generationConfig: buildGenerationConfig(model)
     };
 
     const response = await fetch(url, {
@@ -185,6 +191,7 @@
     STORE_STATES,
     imageFileToInlineData,
     prepareGeminiImageParts,
+    buildGenerationConfig,
     retryDelayMs,
     callGeminiApiRaw,
     solveWithGeminiPool

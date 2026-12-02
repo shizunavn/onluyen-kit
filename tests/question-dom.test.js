@@ -1752,6 +1752,10 @@ function trueFalseRow(key, text, token) {
     assert.equal(geminiParts.filter(part => part.inlineData).length, 1);
     assert.equal(geminiParts.find(part => part.inlineData).inlineData.mimeType, 'image/png');
     const geminiRequest = await apiPage.evaluate(() => window.__geminiRequest);
+    const geminiGenerationConfig = await apiPage.evaluate(() => window.__geminiRequestBody.generationConfig);
+    assert.ok(geminiRequest.url.includes('/models/gemini-4-neon:generateContent'));
+    assert.equal(geminiGenerationConfig.temperature, undefined);
+    assert.equal(geminiGenerationConfig.maxOutputTokens, 65536);
     assert.equal(geminiRequest.url.includes('?key='), false);
     assert.equal(geminiRequest.headers['x-goog-api-key'], 'AQ.test-auth-key');
 

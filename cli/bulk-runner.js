@@ -20,7 +20,7 @@ const DRIVER_SCRIPTS = (MANIFEST.content_scripts?.[0]?.js || ['math-content.js',
 const MATH_SCRIPTS = ['core/dom-utils.js', 'core/content-extract.js', 'core/matcher.js', 'core/prompt-builder.js', 'math-content.js']
   .map(rel => fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 const INJECT_SOURCE = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
-const DEFAULT_MODELS = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+const DEFAULT_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
 
 function exportMatchReport(report) {
   const reportFile = path.join(ROOT, 'cache', 'onluyen-match-report.json');
@@ -404,7 +404,7 @@ async function callGemini(keys, models, prompt, questions = []) {
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: prompt }, ...imagePayload.parts] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' }
+            generationConfig: geminiClient.buildGenerationConfig(model)
           })
         });
         if (!response.ok) {
