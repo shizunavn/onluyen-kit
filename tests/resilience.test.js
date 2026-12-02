@@ -389,6 +389,127 @@ for (const mode of ['strict', 'bestEffort']) {
   } finally {
     await browser.close();
   }
+
+  // 7. Legacy History JSON with display-text noi_dung_cac_y (4-letter uppercase BMNP/APMN or \vec mixed with prose)
+  const tfLiveQuestions = [
+    {
+      number: 18,
+      sourceId: '13518538',
+      answerType: 'TF',
+      prompt: 'Cho tam giác ABC.',
+      choices: [
+        {
+          label: 'a',
+          text: 'Tứ giác BMNP và APMN là hình bình hành',
+          math_content: {
+            version: 1,
+            origin: 'source',
+            segments: [
+              { format: 'text', raw: 'Tứ giác' },
+              { format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi><mi>M</mi><mi>N</mi><mi>P</mi></math>' },
+              { format: 'text', raw: 'và' },
+              { format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mi>P</mi><mi>M</mi><mi>N</mi></math>' },
+              { format: 'text', raw: 'là hình bình hành' }
+            ]
+          }
+        },
+        {
+          label: 'b',
+          text: '\\vec{OA}+\\vec{OB}=\\vec{0} với O là điểm bất kì',
+          math_content: {
+            version: 1,
+            origin: 'source',
+            segments: [
+              { format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mover><mrow><mi>O</mi><mi>A</mi></mrow><mo>→</mo></mover><mo>+</mo><mover><mrow><mi>O</mi><mi>B</mi></mrow><mo>→</mo></mover><mo>=</mo><mover><mn>0</mn><mo>→</mo></mover></math>' },
+              { format: 'text', raw: 'với' },
+              { format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>O</mi></math>' },
+              { format: 'text', raw: 'là điểm bất kì' }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      number: 19,
+      sourceId: '13518540',
+      answerType: 'TF',
+      prompt: 'Cho hình bình hành ABCD.',
+      choices: [
+        {
+          label: 'a',
+          text: '\\vec{OC}=\\vec{AO}.',
+          math_content: { version: 1, origin: 'source', segments: [{ format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mover><mrow><mi>O</mi><mi>C</mi></mrow><mo>→</mo></mover><mo>=</mo><mover><mrow><mi>A</mi><mi>O</mi></mrow><mo>→</mo></mover></math>' }, { format: 'text', raw: '.' }] }
+        },
+        {
+          label: 'b',
+          text: 'Độ dài vectơ \\vec{MA}-\\vec{MB} bằng DC.',
+          math_content: {
+            version: 1,
+            origin: 'source',
+            segments: [
+              { format: 'text', raw: 'Độ dài vectơ' },
+              { format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mover><mrow><mi>M</mi><mi>A</mi></mrow><mo>→</mo></mover><mo>−</mo><mover><mrow><mi>M</mi><mi>B</mi></mrow><mo>→</mo></mover></math>' },
+              { format: 'text', raw: 'bằng' },
+              { format: 'mathml', raw: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>D</mi><mi>C</mi></math>' },
+              { format: 'text', raw: '.' }
+            ]
+          }
+        }
+      ]
+    }
+  ];
+  const tfHistoryLegacyEntries = [
+    {
+      cau: 4,
+      id: '13518538',
+      loai: 'TF',
+      dap_an: { a: 'Đúng', b: 'Sai' },
+      math_content: {
+        version: 1,
+        statements: {
+          a: tfLiveQuestions[0].choices[0].math_content,
+          b: tfLiveQuestions[0].choices[1].math_content
+        }
+      },
+      noi_dung_cac_y: {
+        a: 'Tứ giác BMNP và APMN là hình bình hành',
+        b: '\\vec{OA}+\\vec{OB}=\\vec{0} với O là điểm bất kì'
+      }
+    },
+    {
+      cau: 3,
+      id: '13518540',
+      loai: 'TF',
+      dap_an: { a: 'Sai', b: 'Đúng' },
+      math_content: {
+        version: 1,
+        statements: {
+          a: tfLiveQuestions[1].choices[0].math_content,
+          b: tfLiveQuestions[1].choices[1].math_content
+        }
+      },
+      noi_dung_cac_y: {
+        a: '\\vec{OC}=\\vec{AO}.',
+        b: 'Độ dài vectơ \\vec{MA}-\\vec{MB} bằng DC.'
+      }
+    }
+  ];
+  const tfLegacyRes = matcher.validateExam(tfLiveQuestions, tfHistoryLegacyEntries, { mode: 'strict' });
+  assert.equal(tfLegacyRes.ok, true, tfLegacyRes.issues.map(i => i.reason).join('; '));
+  assert.equal(tfLegacyRes.mappings.length, 2);
+
+  // Genuine contradiction in noi_dung_cac_y still fails with ID_CONFLICT
+  const tfWrongText = structuredClone(tfHistoryLegacyEntries);
+  tfWrongText[0].noi_dung_cac_y.a = 'Tứ giác XYZK và PQRS là hình thang';
+  const tfConflictRes = matcher.validateExam(tfLiveQuestions, tfWrongText, { mode: 'strict' });
+  assert.equal(tfConflictRes.ok, false);
+  assert.equal(tfConflictRes.issues[0].code, 'ID_CONFLICT');
+
+  // losslessChoiceText preserves delimiters when display text loses structure, keeps clean text otherwise
+  const losslessBmnp = matcher.losslessChoiceText(tfLiveQuestions[0].choices[0].math_content, 'Tứ giác BMNP và APMN là hình bình hành');
+  assert.equal(matcher.softCompare(tfLiveQuestions[0].choices[0].math_content, losslessBmnp).status, 'equal');
+  assert.equal(matcher.losslessChoiceText(extract.metadata('60°.'), '60°.'), '60°.');
+
   console.log('OK: physics symbols, English prose, identity-first soft check, implicit snapshot, Best-Effort isolation, timing & debug logger passed!');
 })().catch(err => {
   console.error(err);

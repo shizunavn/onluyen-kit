@@ -647,7 +647,9 @@
       const choiceTexts = Object.fromEntries(question.choices.map(c => [c.label, c.text]));
       const statements = Object.fromEntries(question.choices.map(c => [c.label, c.math_content || math.metadata(c.text)]));
       exported.noi_dung_cac_y = Object.fromEntries(
-        question.choices.filter(c => math.canonicalize(c.math_content || c.text).status === 'ok').map(c => [c.label, c.text])
+        question.choices
+          .map(c => [c.label, math.losslessChoiceText(c.math_content || c.text, c.text)])
+          .filter(([, text]) => text)
       );
       if (entry.noi_dung_cac_y) exported.noi_dung_cac_y_goc = entry.noi_dung_cac_y;
       exported.math_content.statements = statements;
@@ -661,7 +663,9 @@
     exported.math_content.answer = answerContent;
     if (entry.math_content?.answer) exported.math_content.supplied_answer = entry.math_content.supplied_answer || entry.math_content.answer;
     if (originalAnswerText) exported.noi_dung_dap_an = originalAnswerText;
-    else if (verification.basis === 'structured' && choice.text) exported.noi_dung_dap_an = choice.text;
+    else if (verification.basis === 'structured' && choice.text) {
+      exported.noi_dung_dap_an = math.losslessChoiceText(answerContent, choice.text) || choice.text;
+    }
     if (answerImages) exported.anh_dap_an = answerImages;
     if (choice.idOption != null) exported.id_dap_an = choice.idOption;
     return {
@@ -995,10 +999,14 @@
 
         const answerEntry = answerEntryForCurrentQuestion(i);
         if (!answerEntry) {
-          const reason = `Thiếu đáp án khớp câu ${i} (ID ${adapters.stepSchool.currentQuestionSourceId() || 'không xác định'}) trong Database.`;
+          const preSkipped = skippedQuestions.find(item => item.number === i);
+          const liveId = adapters.stepSchool.currentQuestionMatches(i) ? adapters.stepSchool.currentQuestionSourceId() : null;
+          const reason = preSkipped?.reason
+            ? `${preSkipped.code ? `${preSkipped.code}: ` : ''}${preSkipped.reason}`
+            : `Thiếu đáp án khớp câu ${i} (ID ${liveId || 'không xác định'}) trong Database.`;
           debugLogger.log(`câu ${i}: bỏ qua › ${reason}`);
           if (strict) throw new Error(`${reason} Database có thể thuộc bài khác; hãy nạp đáp án đúng bài hoặc tạo lại bằng "Sao chép Prompt AI" / "AI Tự Giải".`);
-          if (!skippedQuestions.some(item => item.number === i)) {
+          if (!preSkipped) {
             skippedQuestions.push({ number: i, reason: 'Thiếu đáp án khớp trong Database' });
           }
           continue;

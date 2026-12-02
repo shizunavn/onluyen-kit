@@ -91,7 +91,8 @@
         const readable = matcher.toPromptContent(statementMeta);
         if (source && !readable.ok) return { error: `ý ${key}: ${readable.diagnostics[0]?.reason}` };
         if (matcher.hasSourceContent(statementMeta)) statementContents[key] = statementMeta;
-        if (choiceText && matcher.canonicalize(statementMeta).status === 'ok') choiceTexts[key] = choiceText;
+        const safeChoiceText = matcher.losslessChoiceText(statementMeta, choiceText);
+        if (safeChoiceText) choiceTexts[key] = safeChoiceText;
         const selected = Array.from(row.querySelectorAll('input[type="radio"]')).find(input => input.checked)?.value;
         const check = row.querySelector('.check');
         let value = null;
@@ -164,13 +165,14 @@
           ...(hasAnswerContent ? { answer: answerContent } : {})
         }
       : null;
+    const safeAnswerText = matcher.losslessChoiceText(answerContent, answerText);
     return {
       answer: {
         cau: qNumber,
         id: stepSchool.questionSourceId(rootEl),
         loai: 'MCQ',
         dap_an: label,
-        ...(matcher.canonicalize(answerContent).status === 'ok' && answerText ? { noi_dung_dap_an: answerText } : {}),
+        ...(safeAnswerText ? { noi_dung_dap_an: safeAnswerText } : {}),
         ...(answerImages.length ? { anh_dap_an: answerImages } : {}),
         ...(correctOption.dataset.idOption != null ? { id_dap_an: correctOption.dataset.idOption } : {}),
         ...(mcqMathContent ? { math_content: mcqMathContent } : {}),

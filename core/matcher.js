@@ -274,6 +274,37 @@
     return true;
   }
 
+  function normalizeDisplayFallback(value) {
+    return String(value || '')
+      .normalize('NFC')
+      .replace(/\s+/g, ' ')
+      .replace(/\s*([.,;:])/g, '$1')
+      .replace(/\.$/, '')
+      .trim();
+  }
+
+  function matchesDisplayFallback(choices, source, suppliedText, choice) {
+    if (!hasSourceContent(source) || typeof suppliedText !== 'string') return false;
+    const expected = normalizeDisplayFallback(suppliedText);
+    if (!expected) return false;
+    const sourceDisplay = normalizeDisplayFallback(extract.text(source));
+    const choiceDisplay = choice ? normalizeDisplayFallback(extract.text(choice.math_content || choice.text)) : '';
+    if (expected !== sourceDisplay && expected !== choiceDisplay) return false;
+    return !choices.some(other => other !== choice
+      && normalizeDisplayFallback(extract.text(other.math_content || other.text)) === expected);
+  }
+
+  function losslessChoiceText(content, fallbackText) {
+    const meta = content || extract.metadata(fallbackText);
+    if (canonicalize(meta).status !== 'ok') return null;
+    const displayText = typeof fallbackText === 'string' && fallbackText.trim()
+      ? fallbackText.trim()
+      : extract.text(meta);
+    if (displayText && softCompare(meta, displayText).status === 'equal') return displayText;
+    const promptText = toPromptContent(meta);
+    return promptText.ok ? promptText.text : displayText;
+  }
+
   function errorCode(reason, status = 'different') {
     if (/MathJax|render/.test(reason || '')) return 'NOT_RENDERED';
     if (/mất cấu trúc/.test(reason || '')) return 'LOSSY_DATABASE';
@@ -774,7 +805,9 @@
               label: positional ? key : null,
               allowSnapshotOverrideOnUnsupported
             });
-            if (additional.status !== 'equal' || additional.choice !== result.choice) {
+            const consistentDisplay = additional.status !== 'equal' && !additional.choice
+              && matchesDisplayFallback(choices, sources[key], texts[key], result.choice);
+            if (!consistentDisplay && (additional.status !== 'equal' || additional.choice !== result.choice)) {
               const issue = add(q, { code: 'ID_CONFLICT', reason: 'Nguồn và nội dung ý Đúng/Sai mâu thuẫn hoặc chưa xác minh được.' }, texts[key], key);
               recordSkipped(q, issue);
               continue;
@@ -836,7 +869,9 @@
           label: positional ? answer : null,
           allowSnapshotOverrideOnUnsupported
         });
-        if (supplied.status !== 'equal' || supplied.choice !== resolution.choice) {
+        const consistentDisplay = supplied.status !== 'equal' && !supplied.choice
+          && matchesDisplayFallback(choices, entry.math_content.answer, suppliedText, resolution.choice);
+        if (!consistentDisplay && (supplied.status !== 'equal' || supplied.choice !== resolution.choice)) {
           const issue = add(q, { ...supplied, code: 'ID_CONFLICT', reason: 'Nguồn và nội dung đáp án người dùng gửi mâu thuẫn hoặc chưa xác minh được.' }, suppliedText);
           recordSkipped(q, issue);
         }
@@ -913,6 +948,7 @@
     sourceFingerprint,
     signature,
     hasSourceContent,
+    losslessChoiceText,
     errorCode,
     resolveChoice,
     verifyChoice,

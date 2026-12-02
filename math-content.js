@@ -34,6 +34,7 @@
     verifyChoice: matcher.verifyChoice,
     signature: matcher.signature,
     hasSourceContent: matcher.hasSourceContent,
+    losslessChoiceText: matcher.losslessChoiceText,
     validateExam: matcher.validateExam,
     matchReport: matcher.matchReport,
     errorCode: matcher.errorCode
