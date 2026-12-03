@@ -556,6 +556,27 @@ function trueFalseRow(key, text, token) {
     assert.match(await popupPage.$eval('#promptExportHint', el => el.textContent), /Cần bấm "Tải file".*2 ảnh.*2 phần/);
     assert.equal(await popupPage.$eval('#promptExportHint', el => el.classList.contains('warn')), true);
     assert.equal(await popupPage.$eval('#btnDownloadPrompt', el => el.classList.contains('btn-accent')), true);
+
+    // Mobile/detached popup tab: active tab is popup.html, fallback finds open Onluyen exam tab
+    const mobileTab = await popupPage.evaluate(async () => {
+      const originalQuery = chrome.tabs.query;
+      chrome.tabs.query = async query => {
+        if (query.active) return [{ id: 99, url: 'chrome-extension://ext-id/popup.html' }];
+        if (query.url === 'https://app.onluyen.vn/*' && query.currentWindow) {
+          return [
+            { id: 2, url: 'https://app.onluyen.vn/home-student', lastAccessed: 2000 },
+            { id: 1, url: 'https://app.onluyen.vn/tests/step/6836835d2b05758ed1baaab9', lastAccessed: 1000 }
+          ];
+        }
+        return [];
+      };
+      try {
+        return await currentOnluyenTab();
+      } finally {
+        chrome.tabs.query = originalQuery;
+      }
+    });
+    assert.equal(mobileTab?.id, 1);
     await popupPage.close();
 
     const shuffledEnglishPage = await mount(browser, '<div class="answer-sheet"><button class="option">1</button><button class="option">2</button></div><div id="test-step-question"><div class="question-container"></div></div>');

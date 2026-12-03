@@ -44,18 +44,19 @@
   }
 
   function questionNavigationOptions() {
-    return [...document.querySelectorAll(SIDEBAR_OPTION_SELECTOR)]
-      .filter(domUtils.isVisible)
-      .filter(el => /^[1-9]\d*$/.test(domUtils.cleanText(el.innerText)));
+    const all = [...document.querySelectorAll(SIDEBAR_OPTION_SELECTOR)]
+      .filter(el => /^[1-9]\d*$/.test(domUtils.cleanText(el.innerText || el.textContent)));
+    const visible = all.filter(domUtils.isVisible);
+    return visible.length ? visible : all.filter(el => el.isConnected);
   }
 
   function sidebarQuestionNumbers() {
-    return [...new Set(questionNavigationOptions().map(el => Number(domUtils.cleanText(el.innerText))))]
+    return [...new Set(questionNavigationOptions().map(el => Number(domUtils.cleanText(el.innerText || el.textContent))))]
       .sort((a, b) => a - b);
   }
 
   function findSidebarButtonForQuestion(qNumber) {
-    return questionNavigationOptions().find(el => domUtils.cleanText(el.innerText) === String(qNumber)) || null;
+    return questionNavigationOptions().find(el => domUtils.cleanText(el.innerText || el.textContent) === String(qNumber)) || null;
   }
 
   function hasAnswerSheet() {

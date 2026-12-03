@@ -131,10 +131,48 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 // ============================================================
 // COMMUNICATE WITH ONLUYEN TAB
 // ============================================================
+function isOnluyenUrl(url) {
+  return /^https:\/\/app\.onluyen\.vn\//.test(url || '');
+}
+
+function isOnluyenExamUrl(url) {
+  try {
+    const { pathname } = new URL(url || '');
+    return /^\/(?:school\/test|tests|practices)\//.test(pathname);
+  } catch (_error) {
+    return false;
+  }
+}
+
 async function currentOnluyenTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !/^https:\/\/app\.onluyen\.vn\//.test(tab.url || '')) return null;
-  return tab;
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (activeTab?.id && isOnluyenUrl(activeTab.url)) return activeTab;
+
+  // On mobile browsers (Kiwi/Lemur) or detached popup tabs, the active tab is the popup itself.
+  const queryMatches = async query => {
+    try {
+      const list = await chrome.tabs.query(query);
+      return Array.isArray(list) ? list.filter(t => t?.id && isOnluyenUrl(t.url)) : [];
+    } catch (_error) {
+      return [];
+    }
+  };
+
+  let candidates = await queryMatches({ url: 'https://app.onluyen.vn/*', currentWindow: true });
+  if (!candidates.length) candidates = await queryMatches({ url: 'https://app.onluyen.vn/*' });
+  if (!candidates.length) return null;
+
+  if (state.tab?.id) {
+    const sameTab = candidates.find(t => t.id === state.tab.id);
+    if (sameTab) return sameTab;
+  }
+
+  candidates.sort((a, b) => {
+    const examDiff = Number(isOnluyenExamUrl(b.url)) - Number(isOnluyenExamUrl(a.url));
+    if (examDiff !== 0) return examDiff;
+    return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+  });
+  return candidates[0];
 }
 
 async function sendToPage(message, timeoutMs = ['OL_CALL_AI_SOLVE', 'OL_GET_AI_PROMPT', 'OL_LOAD_DATABASE', 'OL_VALIDATE_DATABASE', 'OL_START_BOT'].includes(message.action) ? 600000 : 15000) {
