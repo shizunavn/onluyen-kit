@@ -37,12 +37,14 @@ Extension chạy trực tiếp không cần cài Node.js hay bước build:
 
 Orion trên iOS 17+ chạy được extension Chrome/Firefox ở mức beta. OnluyenKit hỗ trợ **sideload thủ công** (chưa có trên App Store):
 
-1. Trên máy tính, nén thư mục gốc repo (chứa [`manifest.json`](manifest.json)) thành file `.zip`, rồi chuyển sang iPhone/iPad (AirDrop, iCloud Drive, Files…).
-2. Cài **Orion ≥ 1.5.7** từ App Store, mở **Settings → Extensions**, bấm dấu `+` và chọn file `.zip` vừa nén.
+1. Trên máy tính, chạy `npm run pack`: script [`pack-crx.js`](pack-crx.js) đóng gói extension thành `dist/onluyen-kit-<version>.crx` (CRX3, đã ký) và `dist/onluyen-kit-<version>.zip` — chỉ chứa file thật sự cần cho extension (`manifest.json`, `popup.*`, `core/`, `adapters/`…), không kèm `node_modules/`, `logs/`, `cache/`.
+2. Chuyển file `.crx` (hoặc `.zip`) sang iPhone/iPad (AirDrop, iCloud Drive, Files…), cài **Orion ≥ 1.5.7** từ App Store, mở **Settings → Extensions**, bấm dấu `+` và chọn file vừa chuyển. Orion nhận cả file `.crx` (install "file-based extension").
 3. **Mở sẵn tab `app.onluyen.vn` trước** khi bật extension (Orion 1.5.7 không tự tiêm content script vào tab đã mở sẵn), hoặc bật extension rồi tải lại tab.
 4. Lần đầu bấm biểu tượng OnluyenKit, Orion hỏi quyền truy cập từng site → chọn **Allow** cho `app.onluyen.vn`.
 
 **Đã hỗ trợ cho màn hình cảm ứng:** popup full-width với nút cao ≥ 44pt; tự tiêm lại content script khi mất kết nối (Orion không gửi được message tới tab đang mở); tiêm `inject.js` qua `chrome.scripting` khi CSP chặn `<script src>` (lỗi Orion 1.5.7); sao chép clipboard qua `execCommand` dự phòng khi WebKit mất user activation; tải file qua Blob khi `chrome.downloads` không chạy; lưu tiến trình bot vào `chrome.storage.local` và hiện banner **Tiếp tục** trong popup sau khi iOS thu hồi bộ nhớ / Orion bị đẩy xuống background.
+
+> Khoá ký nằm ở `dist/crx-key.pem`: tạo một lần rồi dùng lại, nên Extension ID giữ nguyên qua các bản cập nhật — đừng xoá hay commit file này (`dist/` đã nằm trong `.gitignore`). Muốn đổi Extension ID thì xoá khoá rồi chạy lại `npm run pack`.
 
 **Giới hạn đã biết trên iOS:** chưa được kiểm chứng thực địa (SHORT input, clipboard, download, bot chạy dài khi app bị suspend); CLI Puppeteer và `npm test` chỉ chạy trên desktop, không chạy trong Orion iOS. Nếu iOS thu hồi extension giữa phiên, mở lại popup và bấm **Tiếp tục** để chạy tiếp từ câu đang dở.
 

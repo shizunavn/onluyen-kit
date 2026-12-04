@@ -12,3 +12,4 @@ gemini-config.path
 *.zip
 tmp-*
 tests/tmp-*
+dist/
