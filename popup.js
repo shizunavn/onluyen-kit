@@ -324,10 +324,16 @@ async function updateBotStatus() {
 
     const pageVersion = res.version;
     const extensionVersion = chrome.runtime.getManifest?.().version;
-    if (pageVersion && pageVersion !== extensionVersion) {
+    const stalePage = Boolean(extensionVersion) && pageVersion !== extensionVersion;
+    if (stalePage) {
       $('statusDot').className = 'dot bad';
-      $('statusText').textContent = `Trang đang chạy bản ${pageVersion} — tải lại trang (F5)`;
-      showMessage(`Extension đã cập nhật lên ${extensionVersion}. Tải lại tab Onluyen để nạp code mới.`, 'error');
+      $('statusText').textContent = pageVersion
+        ? `Trang đang chạy bản ${pageVersion} — tải lại trang (F5)`
+        : 'Trang đang chạy code cũ — tải lại trang (F5)';
+      showMessage(
+        `Extension ${extensionVersion} đã cài nhưng tab Onluyen vẫn chạy code cũ. Tải lại tab để nạp bản mới.`,
+        'error'
+      );
     }
 
     $('qCountPill').textContent = `${res.qCount || 0} câu`;
