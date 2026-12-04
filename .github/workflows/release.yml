@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve Chrome path
+        run: |
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium-browser /usr/bin/chromium; do
+            if [ -x "$candidate" ]; then
+              echo "CHROME_PATH=$candidate" >> "$GITHUB_ENV"
+              echo "Using $candidate"
+              exit 0
+            fi
+          done
+          echo "No system Chrome found; falling back to Puppeteer's bundled browser"
+
+      - name: Run test suites
+        run: npm test
+
+      - name: Check tag matches manifest version
+        run: |
+          manifest_version="$(node -p "require('./manifest.json').version")"
+          echo "manifest.json version: $manifest_version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$manifest_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version v$manifest_version"
+            exit 1
+          fi
+
+      - name: Restore CRX signing key
+        env:
+          CRX_KEY_PEM: ${{ secrets.CRX_KEY_PEM }}
+        run: |
+          mkdir -p dist
+          if [ -n "$CRX_KEY_PEM" ]; then
+            printf '%s\n' "$CRX_KEY_PEM" > dist/crx-key.pem
+            chmod 600 dist/crx-key.pem
+            echo "Signing key restored from repository secret"
+          else
+            echo "::warning::CRX_KEY_PEM secret is not set - the extension ID will differ from previously published builds"
+          fi
+
+      - name: Package extension
+        run: npm run pack
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets="$(ls dist/*.crx dist/*.zip 2>/dev/null || true)"
+          if [ -z "$assets" ]; then
+            echo "::error::npm run pack produced no .crx/.zip files"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(node -p "require('./manifest.json').version")"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" $assets --clobber
+          else
+            gh release create "$tag" $assets --title "OnluyenKit $tag" --generate-notes
+          fi
