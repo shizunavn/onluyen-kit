@@ -49,4 +49,19 @@ for (const file of filesToScan) {
   assert.doesNotMatch(source, /azota\.vn/i, `${file} contains forbidden domain`);
 }
 
+const versionHelper = /function readExtensionVersion\(\)\s*\{[\s\S]{0,240}?\n\}/.exec(popup);
+assert.ok(versionHelper, 'popup.js phải đọc version qua readExtensionVersion() thay vì gọi getManifest trực tiếp');
+assert.match(versionHelper[0], /try\s*\{[\s\S]*getManifest[\s\S]*catch/, 'readExtensionVersion() phải bọc getManifest trong try/catch (Orion iOS có thể ném lỗi)');
+
+const statusStart = popup.indexOf("action: 'OL_PING'");
+const statusEnd = popup.indexOf('renderResumeBanner', statusStart);
+assert.ok(statusStart >= 0 && statusEnd > statusStart, 'Missing OL_PING status block in popup.js');
+const statusBlock = popup.slice(statusStart, statusEnd);
+assert.ok(statusBlock.includes('readExtensionVersion()'), 'Cảnh báo tab chạy code cũ phải dùng readExtensionVersion()');
+assert.doesNotMatch(statusBlock, /getManifest/, 'Không được gọi getManifest trực tiếp trong luồng trạng thái popup');
+assert.ok(
+  statusBlock.includes("$('statusText').textContent} — cần tải lại trang"),
+  'Cảnh báo code cũ phải nối vào dòng "Đã kết nối", không được thay thế nó'
+);
+
 console.log(`OK: manifest + ${new Set(referencedIds).size} popup IDs + safety checks passed!`);

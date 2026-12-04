@@ -213,6 +213,14 @@ function runtimeSendMessage(message) {
   }
 }
 
+function readExtensionVersion() {
+  try {
+    return chrome.runtime.getManifest?.().version || null;
+  } catch (_error) {
+    return null;
+  }
+}
+
 async function reinjectContentScripts(tabId) {
   const files = chrome.runtime.getManifest()?.content_scripts?.[0]?.js || [];
   if (!files.length || !chrome.scripting?.executeScript) return false;
@@ -323,7 +331,7 @@ async function updateBotStatus() {
     $('statusText').textContent = `Đã kết nối · ${res.route || 'Bài kiểm tra'}`;
 
     const pageVersion = res.version;
-    const extensionVersion = chrome.runtime.getManifest?.().version;
+    const extensionVersion = readExtensionVersion();
     const stalePage = Boolean(extensionVersion) && pageVersion !== extensionVersion;
     if (stalePage) {
       $('statusDot').className = 'dot bad';
