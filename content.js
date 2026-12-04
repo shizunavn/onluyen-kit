@@ -1151,6 +1151,7 @@
       );
       sendResponse({
         ok: true,
+        version: chrome.runtime.getManifest().version,
         url: location.href,
         route: routeLabel(),
         hasApiData,

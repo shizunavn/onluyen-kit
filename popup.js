@@ -322,6 +322,14 @@ async function updateBotStatus() {
     $('statusDot').className = 'dot ok';
     $('statusText').textContent = `Đã kết nối · ${res.route || 'Bài kiểm tra'}`;
 
+    const pageVersion = res.version;
+    const extensionVersion = chrome.runtime.getManifest().version;
+    if (pageVersion && pageVersion !== extensionVersion) {
+      $('statusDot').className = 'dot bad';
+      $('statusText').textContent = `Trang đang chạy bản ${pageVersion} — tải lại trang (F5)`;
+      showMessage(`Extension đã cập nhật lên ${extensionVersion}. Tải lại tab Onluyen để nạp code mới.`, 'error');
+    }
+
     $('qCountPill').textContent = `${res.qCount || 0} câu`;
     $('apiStatusPill').textContent = res.hasApiData ? '🟢 API: Đã bắt trọn đề' : '🟡 DOM: Chờ dữ liệu';
     $('apiStatusPill').className = `pill ${res.hasApiData ? 'green' : ''}`;

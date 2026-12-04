@@ -40,7 +40,8 @@
       return { mimeType: domUtils.detectedImageMime(data, response.headers.get('content-type') || ''), data };
     } catch (pageError) {
       if (typeof chrome !== 'undefined' && chrome?.runtime?.sendMessage) {
-        const response = await chrome.runtime.sendMessage({ action: 'OL_FETCH_IMAGE', url: file.src });
+        const pending = chrome.runtime.sendMessage({ action: 'OL_FETCH_IMAGE', url: file.src });
+        const response = await (pending && typeof pending.then === 'function' ? pending : Promise.resolve(pending));
         if (response?.ok && response.data) {
           return {
             mimeType: domUtils.detectedImageMime(response.data, response.mimeType || ''),
