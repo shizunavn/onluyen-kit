@@ -111,15 +111,45 @@
   let validationCancelled = false;
   let cachedExportAdvice = null;
 
+  function promptSnapshotStorageKey(key = activeExamKey) {
+    return key ? `onluyen_prompt_snapshot:${key}` : null;
+  }
+
+  function persistPromptSnapshot(snapshot) {
+    const snapKey = promptSnapshotStorageKey(snapshot?.key);
+    if (!snapKey) return;
+    try {
+      const pending = chrome.storage.local.set({
+        [snapKey]: { id: snapshot.id, signature: snapshot.signature, key: snapshot.key }
+      });
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch (_error) { /* storage không khả dụng: bỏ qua */ }
+  }
+
   function restoreExamDatabase(key, revision) {
     return new Promise(resolve => {
       if (!key) return resolve();
-      chrome.storage.local.get([key], saved => {
-        if (revision === examRevision && key === domUtils.examStorageKey()) {
-          stagedDatabaseInput = saved[key] || null;
-        }
+      const snapKey = promptSnapshotStorageKey(key);
+      const keys = snapKey ? [key, snapKey] : [key];
+      try {
+        chrome.storage.local.get(keys, saved => {
+          if (revision === examRevision && key === domUtils.examStorageKey()) {
+            stagedDatabaseInput = saved?.[key] || null;
+            const savedSnap = snapKey ? saved?.[snapKey] : null;
+            if (!promptSnapshot && savedSnap && savedSnap.key === key && savedSnap.id && savedSnap.signature) {
+              promptSnapshot = {
+                id: savedSnap.id,
+                signature: savedSnap.signature,
+                revision,
+                key
+              };
+            }
+          }
+          resolve();
+        });
+      } catch (_error) {
         resolve();
-      });
+      }
     });
   }
 
@@ -353,7 +383,7 @@
   function hasCompleteChoices(question) {
     if (question.readError) return false;
     if (!math.toPromptContent(question.math_content?.question || question.prompt).ok) return false;
-    return question.answerType === 'SHORT' || (
+    return question.answerType === 'SHORT' || question.answerType === 'ESSAY' || (
       question.choices.length >= Math.max(2, question.expectedChoiceCount || 0)
       && question.choices.every(choice => math.toPromptContent(choice.math_content || choice.text).ok || choice.images?.length)
     );
@@ -364,7 +394,7 @@
       adapters.stepSchool.sidebarQuestionNumbers().length,
       apiQuestionCount(),
       questions.length,
-      adapters.docx.matches() ? document.querySelectorAll('.sections > .question[id]').length : 0
+      adapters.docx.matches() ? adapters.docx.allDocxQuestionNodes().length : 0
     );
   }
 
@@ -631,6 +661,7 @@
         revision: examRevision,
         key: activeExamKey
       };
+      persistPromptSnapshot(promptSnapshot);
     }
     return promptSnapshot;
   }
@@ -660,7 +691,7 @@
       math_content: { version: 1, question: questionSource },
       verification
     };
-    if (type === 'SHORT') {
+    if (type === 'SHORT' || type === 'ESSAY') {
       return { q: question.number, type, answer, sourceId, answerText: null, questionText: question.prompt, verification, exported };
     }
     if (type === 'TF') {

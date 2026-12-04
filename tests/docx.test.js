@@ -65,7 +65,7 @@ function answersFor(prepared) {
 async function mountPopup(browser, contentPage) {
   const popup = await browser.newPage();
   await popup.setContent(fs.readFileSync(path.join(__dirname, '../popup.html'), 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ''));
-  await popup.exposeFunction('__pageRequest', payload => send(contentPage, payload));
+  await popup.exposeFunction('__pageRequest', payload => send(contentPage, { ...payload, strict: payload?.strict ?? false }));
   await popup.evaluate(url => {
     window.__activeTab = { id: 1, url };
     window.__popupStore = {}; window.__clipboard = ''; window.__requests = []; window.__downloads = [];
@@ -130,6 +130,15 @@ async function mountPopup(browser, contentPage) {
     const answers = answersFor(prepared);
     const popup = await mountPopup(browser, page);
     assert.equal(await popup.$eval('#qCountPill', el => el.textContent), '16 câu');
+    await popup.setViewport({ width: 254, height: 628 });
+    assert.equal(await popup.evaluate(() => document.documentElement.scrollWidth), 420, 'Desktop popup width must not shrink to 254px');
+    await popup.setViewport({ width: 420, height: 628 });
+    const popupUi = await popup.evaluate(() => ({
+      tabsTruncated: [...document.querySelectorAll('.tab-btn')].some(el => el.scrollWidth > el.clientWidth),
+      pillHeight: document.querySelector('#qCountPill').getBoundingClientRect().height
+    }));
+    assert.equal(popupUi.tabsTruncated, false, 'Popup tabs must fit without clipping');
+    assert.ok(popupUi.pillHeight < 28, `Question count pill wrapped unexpectedly: ${popupUi.pillHeight}px`);
     for (const route of ['', 'step/', 'docx/', 'history/', 'result/']) {
       const routeUrl = `https://app.onluyen.vn/school/test/${route}docx-fixture`;
       await page.evaluate(routeUrl => history.replaceState(null, '', routeUrl), routeUrl);
@@ -278,6 +287,341 @@ async function mountPopup(browser, contentPage) {
     assert.match(absent.error, /16\/17 câu DOCX; API: 17 câu trong 19 mục/);
     assert.equal(await absentApiQuestion.page.evaluate(() => __answerClicks), 0);
     await absentApiQuestion.page.close();
-    console.log('OK: actual 16-question DOCX fixture, shared CLI/extension driver, MCQ/TF autosave, reorder, incomplete sources and zero-click failures');
+
+    // 2026 DOCX layout: .sections > .scroll-rest > .question[id] + app-docx-question-free-text (TinyMCE bridge & iframe fallback)
+    const docx2026Page = await browser.newPage();
+    await docx2026Page.setRequestInterception(true);
+    docx2026Page.on('request', r => r.respond({ status: 200, contentType: 'text/html', body: '<html></html>' }));
+    const docx2026Url = 'https://app.onluyen.vn/school/test/docx/6b110fa43b21c713ab149c3b';
+    await docx2026Page.goto(docx2026Url);
+    await docx2026Page.setContent(`
+      <app-test-step-docx-2026>
+        <div class="test-docx-2026-container">
+          <div class="header"><div class="submit-button"><button id="submit2026">Nộp Bài</button></div></div>
+          <div class="body-doing">
+            <div class="left-side">
+              <div class="answer-sheet"><div class="flat-grid">
+                <div class="option"> 1 </div><div class="option"> 2 </div><div class="option"> 3 </div>
+              </div></div>
+            </div>
+            <div class="right-side"><app-content-question-2026><div class="sections"><div class="scroll-rest">
+              <div class="section-content" data-block-index="0"><div class="section-text"><p>KHÍ QUYỂN</p></div></div>
+              <div class="question" id="6b12d462cb432f936b816d49" data-block-index="1">
+                <div class="question-header"><div class="quetion-number">Câu 1: &nbsp;</div></div>
+                <app-docx-question-multiple-choice><div class="question">
+                  <div class="content"><div class="content-question"><p>Khu vực nào có nhiệt độ trung bình năm cao nhất?</p></div></div>
+                  <div class="options">
+                    <div class="option"><span class="item-answer"> A</span><span class="option-content"><p>Chí tuyến.</p></span></div>
+                    <div class="option"><span class="item-answer"> B</span><span class="option-content"><p>Ôn đới.</p></span></div>
+                    <div class="option"><span class="item-answer"> C</span><span class="option-content"><p>Cực.</p></span></div>
+                    <div class="option"><span class="item-answer"> D</span><span class="option-content"><p>Xích đạo.</p></span></div>
+                  </div>
+                </div></app-docx-question-multiple-choice>
+              </div>
+              <div class="question" id="6b12d462cb432f936b816d70" data-block-index="2">
+                <div class="question-header"><div class="quetion-number">Câu 2: &nbsp;</div></div>
+                <app-docx-question-free-text><div class="question">
+                  <div class="content"><div class="content-question">
+                    <p>Cho bảng số liệu:</p>
+                    <table class="table table-bordered"><tbody>
+                      <tr><td>Vĩ độ</td><td>00</td><td>200</td></tr>
+                      <tr><td>Nhiệt độ trung bình năm</td><td>24,5</td><td>-0,6</td></tr>
+                    </tbody></table>
+                    <p>a) Nhiệt độ giảm từ xích đạo về cực.</p>
+                  </div></div>
+                  <div class="answer"><app-tinymce-textarea><editor>
+                    <textarea aria-hidden="" style="display:none"></textarea>
+                    <div class="tox tox-tinymce" aria-disabled="false">
+                      <iframe id="tiny-angular_q2_ifr" class="tox-edit-area__iframe"></iframe>
+                    </div>
+                  </editor></app-tinymce-textarea></div>
+                </div></app-docx-question-free-text>
+              </div>
+              <div class="question" id="6b12d462cb432f936b816d77" data-block-index="3">
+                <div class="question-header"><div class="quetion-number">Câu 3: &nbsp;</div></div>
+                <app-docx-question-free-text><div class="question">
+                  <div class="content"><div class="content-question">
+                    <p>Cho biểu đồ:</p>
+                    <p><img src="data:image/png;base64,iVBORw0KGgo=" alt=""></p>
+                    <p>b) Chênh lệch là 3<sup>0</sup>C.</p>
+                  </div></div>
+                  <div class="answer"><app-tinymce-textarea><editor>
+                    <textarea aria-hidden="" style="display:none"></textarea>
+                    <div class="tox tox-tinymce" aria-disabled="false">
+                      <iframe id="tiny-angular_q3_ifr" class="tox-edit-area__iframe"></iframe>
+                    </div>
+                  </editor></app-tinymce-textarea></div>
+                </div></app-docx-question-free-text>
+              </div>
+            </div></div></app-content-question-2026></div>
+          </div>
+        </div>
+      </app-test-step-docx-2026>
+    `);
+    await docx2026Page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '../inject.js'), 'utf8') });
+    await docx2026Page.evaluate(() => {
+      window.__submitClicks2026 = 0;
+      window.__mcqClicks2026 = 0;
+      window.__tinymceSets2026 = 0;
+      window.__fallbackInputs2026 = 0;
+      document.querySelector('#submit2026').onclick = () => __submitClicks2026++;
+      const sheet = [...document.querySelectorAll('.answer-sheet .option')];
+      document.querySelectorAll('app-docx-question-multiple-choice .item-answer').forEach(el => {
+        el.onclick = () => {
+          __mcqClicks2026++;
+          el.closest('.options').querySelectorAll('.item-answer').forEach(x => x.classList.remove('active'));
+          el.classList.add('active');
+          sheet[0].classList.add('done');
+        };
+      });
+      const setupIframe = (id, dataId, sheetIndex, useTinymceApi) => {
+        const iframe = document.getElementById(id);
+        const doc = iframe.contentDocument;
+        doc.open();
+        doc.write(`<!doctype html><html><body><body-placeholder></body-placeholder></body></html>`);
+        doc.close();
+        doc.body.id = 'tinymce';
+        doc.body.dataset.id = dataId;
+        doc.body.setAttribute('contenteditable', 'true');
+        doc.body.innerHTML = '<p></p>';
+        const ta = iframe.closest('editor').querySelector('textarea');
+        if (useTinymceApi) {
+          window.__tinymceInstances = window.__tinymceInstances || {};
+          window.__tinymceInstances[dataId] = {
+            id: dataId,
+            focus() {},
+            setContent(html) {
+              __tinymceSets2026++;
+              doc.body.innerHTML = html;
+            },
+            save() { ta.value = doc.body.innerHTML; },
+            setDirty() {},
+            fire(evt) {
+              if (evt === 'blur' && doc.body.innerText.trim()) sheet[sheetIndex].classList.add('done');
+            },
+            getElement() { return ta; }
+          };
+          window.tinymce = { get: key => window.__tinymceInstances[key] || null, editors: Object.values(window.__tinymceInstances) };
+        } else {
+          doc.body.addEventListener('blur', () => {
+            __fallbackInputs2026++;
+            if (doc.body.innerText.trim()) sheet[sheetIndex].classList.add('done');
+          });
+        }
+      };
+      setupIframe('tiny-angular_q2_ifr', 'tiny-angular_q2', 1, true);
+      setupIframe('tiny-angular_q3_ifr', 'tiny-angular_q3', 2, false);
+    });
+    await enterTest(docx2026Page);
+    const prepared2026 = await prepareExam(docx2026Page);
+    assert.equal(prepared2026.count, 3);
+    assert.equal(prepared2026.questions[0].answerType, 'MCQ');
+    assert.equal(prepared2026.questions[1].answerType, 'ESSAY');
+    assert.equal(prepared2026.questions[2].answerType, 'ESSAY');
+    assert.equal(prepared2026.imageCount, 1);
+    assert.ok(prepared2026.prompt.includes('Vĩ độ | 00 | 200'));
+    assert.ok(prepared2026.prompt.includes('Nhiệt độ trung bình năm | 24,5 | -0,6'));
+    assert.ok(prepared2026.prompt.includes('3°C'));
+    assert.ok(prepared2026.prompt.includes('"loai": "ESSAY"'));
+    const collected2026 = await send(docx2026Page, { action: 'OL_COLLECT' });
+    assert.equal(collected2026.page.questions.length, 3);
+    assert.ok(collected2026.page.questions[1].text.includes('Vĩ độ | 00 | 200'));
+
+    const answers2026 = [
+      { cau: 1, id: '6b12d462cb432f936b816d49', loai: 'MCQ', snapshot_id: prepared2026.snapshot.id, dap_an: 'D' },
+      { cau: 2, id: '6b12d462cb432f936b816d70', loai: 'ESSAY', snapshot_id: prepared2026.snapshot.id, dap_an: 'a) Đúng' },
+      { cau: 3, id: '6b12d462cb432f936b816d77', loai: 'FREE_TEXT', snapshot_id: prepared2026.snapshot.id, dap_an: { b: 'Sai (chênh 17°C)' } }
+    ];
+    const start2026 = await send(docx2026Page, { action: 'OL_START_BOT', json: answers2026 });
+    assert.equal(start2026.ok, true, start2026.error);
+    await docx2026Page.waitForFunction(() => !window.__BOT_RUNNING__ && __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_DONE' || m.action === 'BOT_ERROR'));
+    const state2026 = await docx2026Page.evaluate(() => ({
+      doneCount: document.querySelectorAll('.answer-sheet .option.done').length,
+      mcqClicks: __mcqClicks2026,
+      tinymceSets: __tinymceSets2026,
+      fallbackInputs: __fallbackInputs2026,
+      submits: __submitClicks2026,
+      q2Text: document.getElementById('tiny-angular_q2_ifr').contentDocument.body.innerText.trim(),
+      q3Text: document.getElementById('tiny-angular_q3_ifr').contentDocument.body.innerText.trim(),
+      messages: __CLI_RUNTIME_MESSAGES__
+    }));
+    assert.ok(!state2026.messages.some(m => m.action === 'BOT_ERROR'), JSON.stringify(state2026.messages));
+    assert.equal(state2026.messages.find(m => m.action === 'BOT_DONE').completed, 3);
+    assert.equal(state2026.doneCount, 3);
+    assert.equal(state2026.mcqClicks, 1);
+    assert.equal(state2026.tinymceSets, 1);
+    assert.equal(state2026.fallbackInputs, 1);
+    assert.equal(state2026.submits, 0);
+    assert.equal(state2026.q2Text, 'a) Đúng');
+    assert.match(state2026.q3Text, /b\) Sai/);
+
+    // Idempotent second run skips already-saved MCQ & ESSAY questions
+    await send(docx2026Page, { action: 'OL_START_BOT', json: answers2026 });
+    await docx2026Page.waitForFunction(() => !window.__BOT_RUNNING__);
+    assert.deepEqual(await docx2026Page.evaluate(() => [__mcqClicks2026, __tinymceSets2026, __fallbackInputs2026]), [1, 1, 1]);
+
+    // Strict zero-click failure if an ESSAY editor is disabled
+    await docx2026Page.evaluate(() => {
+      document.querySelectorAll('.answer-sheet .option').forEach(el => el.classList.remove('done'));
+      document.querySelectorAll('.item-answer').forEach(el => el.classList.remove('active'));
+      document.querySelector('#tiny-angular_q3_ifr').closest('.tox-tinymce').setAttribute('aria-disabled', 'true');
+    });
+    const blocked2026 = await send(docx2026Page, { action: 'OL_START_BOT', json: answers2026 });
+    assert.equal(blocked2026.ok, true, blocked2026.error);
+    await docx2026Page.waitForFunction(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR'));
+    assert.equal(await docx2026Page.evaluate(() => __mcqClicks2026), 1, 'Strict pre-plan aborts before touching Q1 MCQ');
+
+    // Prompt snapshot persists across content-script reload when signature is unchanged,
+    // and partial popup import keeps the user's pasted JSON intact.
+    await docx2026Page.evaluate(() => {
+      document.querySelector('#tiny-angular_q3_ifr').closest('.tox-tinymce').setAttribute('aria-disabled', 'false');
+      window.__persistedStore = {};
+      chrome.storage.local.get = (keys, cb) => {
+        if (Array.isArray(keys)) {
+          const out = {};
+          for (const k of keys) if (k in window.__persistedStore) out[k] = window.__persistedStore[k];
+          cb(out);
+        } else cb(window.__persistedStore);
+      };
+      chrome.storage.local.set = (obj, cb) => {
+        Object.assign(window.__persistedStore, obj);
+        if (cb) cb();
+      };
+      window.__ONLUYEN_STUDY_HELPER__ = false;
+    });
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../manifest.json'), 'utf8'));
+    for (const rel of manifest.content_scripts[0].js) {
+      await docx2026Page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '..', rel), 'utf8') });
+    }
+    const persistedPrompt = await send(docx2026Page, { action: 'OL_GET_AI_PROMPT' });
+    assert.equal(persistedPrompt.ok, true);
+    const persistedSnapId = persistedPrompt.prompt.match(/snapshot_id:\s*([a-f0-9]+)/)[1];
+    assert.ok(await docx2026Page.evaluate(() => !!window.__persistedStore['onluyen_prompt_snapshot:onluyen_saved_db:6b110fa43b21c713ab149c3b']));
+
+    // Simulate extension/content-script reload on the same unchanged page
+    await docx2026Page.evaluate(() => {
+      window.__ONLUYEN_STUDY_HELPER__ = false;
+      window.__CLI_RUNTIME_MESSAGES__ = [];
+    });
+    for (const rel of manifest.content_scripts[0].js) {
+      await docx2026Page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '..', rel), 'utf8') });
+    }
+    const reloadedLoad = await send(docx2026Page, {
+      action: 'OL_LOAD_DATABASE',
+      strict: true,
+      json: [
+        { cau: 1, id: '6b12d462cb432f936b816d49', loai: 'MCQ', snapshot_id: persistedSnapId, dap_an: 'D' },
+        { cau: 2, id: '6b12d462cb432f936b816d70', loai: 'ESSAY', snapshot_id: persistedSnapId, dap_an: 'a) Đúng' },
+        { cau: 3, id: '6b12d462cb432f936b816d77', loai: 'ESSAY', snapshot_id: persistedSnapId, dap_an: 'b) Sai' }
+      ]
+    });
+    assert.equal(reloadedLoad.ok, true, reloadedLoad.error);
+    assert.equal(reloadedLoad.count, 3);
+
+    // Partial save in popup (e.g. expired snapshot_id) must keep original pasted JSON in #txtDatabase
+    const popup2026 = await mountPopup(browser, docx2026Page);
+    const expiredPayload = JSON.stringify({
+      snapshot_id: 'expired-old-token',
+      answers: [
+        { cau: 1, id: '6b12d462cb432f936b816d49', loai: 'MCQ', dap_an: 'D' },
+        { cau: 2, id: '6b12d462cb432f936b816d70', loai: 'ESSAY', dap_an: 'a) Đúng' },
+        { cau: 3, id: '6b12d462cb432f936b816d77', loai: 'ESSAY', dap_an: 'b) Sai' }
+      ]
+    });
+    await popup2026.$eval('#txtDatabase', (el, value) => { el.value = value; }, expiredPayload);
+    await popup2026.click('#btnSaveDb');
+    await popup2026.waitForFunction(() => /Đã nạp 2\/3 câu/.test(document.querySelector('#progressBox').textContent));
+    assert.match(await popup2026.$eval('#progressBox', el => el.textContent), /Snapshot đã hết hạn/);
+    assert.equal(await popup2026.$eval('#txtDatabase', el => el.value), expiredPayload, 'Partial import must preserve full user-pasted JSON in textarea');
+    await popup2026.close();
+
+    // Option shuffle after reload must still invalidate the persisted snapshot
+    await docx2026Page.evaluate(() => {
+      const opts = document.querySelectorAll('#\\36 b12d462cb432f936b816d49 .option-content');
+      [opts[0].innerHTML, opts[3].innerHTML] = [opts[3].innerHTML, opts[0].innerHTML];
+    });
+    const afterShuffle = await send(docx2026Page, {
+      action: 'OL_LOAD_DATABASE',
+      strict: true,
+      json: [
+        { cau: 1, id: '6b12d462cb432f936b816d49', loai: 'MCQ', snapshot_id: persistedSnapId, dap_an: 'D' },
+        { cau: 2, id: '6b12d462cb432f936b816d70', loai: 'ESSAY', snapshot_id: persistedSnapId, dap_an: 'a) Đúng' },
+        { cau: 3, id: '6b12d462cb432f936b816d77', loai: 'ESSAY', snapshot_id: persistedSnapId, dap_an: 'b) Sai' }
+      ]
+    });
+    assert.equal(afterShuffle.ok, false);
+    assert.equal(afterShuffle.report.issues[0].code, 'SNAPSHOT_EXPIRED');
+    await docx2026Page.close();
+
+    // 2-choice DOCX MCQ (DOM-only & matching 2-option API) + still catching 2/4 when API expects 4
+    const twoChoicePage = await browser.newPage();
+    await twoChoicePage.setRequestInterception(true);
+    twoChoicePage.on('request', r => r.respond({ status: 200, contentType: 'text/html', body: '<html></html>' }));
+    await twoChoicePage.goto('https://app.onluyen.vn/school/test/docx/6b110de47750124e7ba426d0');
+    await twoChoicePage.setContent(`
+      <app-test-step-docx-2026>
+        <div class="answer-sheet"><div class="option"> 33 </div></div>
+        <div class="sections"><div class="scroll-rest">
+          <div class="question" id="6b17e38ba70d9287d9f373e7" data-block-index="33">
+            <div class="question-header"><div class="quetion-number">Câu 33: &nbsp;</div></div>
+            <app-docx-question-multiple-choice><div class="question">
+              <div class="content"><div class="content-question"><p>Sông nằm trong khu vực xích đạo thường có nhiều nước</p></div></div>
+              <div class="options">
+                <div class="option"><span class="item-answer"> A</span><span class="option-content"><p>quanh năm.</p></span></div>
+                <div class="option"><span class="item-answer"> B</span><span class="option-content"><p>theo mùa.</p></span></div>
+              </div>
+            </div></app-docx-question-multiple-choice>
+          </div>
+        </div></div>
+      </app-test-step-docx-2026>
+    `);
+    await twoChoicePage.evaluate(() => {
+      document.querySelectorAll('.item-answer').forEach(el => {
+        el.onclick = () => {
+          document.querySelectorAll('.item-answer').forEach(x => x.classList.remove('active'));
+          el.classList.add('active');
+          document.querySelector('.answer-sheet .option').classList.add('done');
+        };
+      });
+    });
+    await enterTest(twoChoicePage);
+    const domOnlyTwo = await prepareExam(twoChoicePage);
+    assert.equal(domOnlyTwo.count, 1);
+    assert.equal(domOnlyTwo.questions[0].choices.length, 2);
+    assert.equal(domOnlyTwo.questions[0].expectedChoiceCount, 2);
+
+    await twoChoicePage.evaluate(() => {
+      window.__ONLUYEN_CACHED_QUESTIONS__ = [{
+        dataStandard: { stepId: '6b17e38ba70d9287d9f373e7', stepIndex: 32, options: ['opt-a', 'opt-b'] }
+      }];
+      window.postMessage({ type: 'ONLUYEN_RAW_TEST_DATA', payload: { questions: window.__ONLUYEN_CACHED_QUESTIONS__ } }, '*');
+    });
+    await twoChoicePage.waitForFunction(() => window.__ONLUYEN_RAW_DATA__?.questions?.length === 1);
+    const apiTwo = await send(twoChoicePage, { action: 'OL_PREPARE_EXAM' });
+    assert.equal(apiTwo.ok, true, apiTwo.error);
+    const runTwo = await send(twoChoicePage, {
+      action: 'OL_START_BOT',
+      strict: true,
+      json: [{ cau: 33, id: '6b17e38ba70d9287d9f373e7', loai: 'MCQ', snapshot_id: apiTwo.snapshot.id, dap_an: 'A' }]
+    });
+    assert.equal(runTwo.ok, true, runTwo.error);
+    await twoChoicePage.waitForFunction(() => !window.__BOT_RUNNING__);
+    assert.equal(await twoChoicePage.$eval('.item-answer.active', el => el.textContent.trim()), 'A');
+    assert.equal(await twoChoicePage.$eval('.answer-sheet .option', el => el.classList.contains('done')), true);
+
+    // If API explicitly declares 4 options while DOM only rendered 2, still flag SCRAPE_INCOMPLETE
+    await twoChoicePage.evaluate(() => {
+      window.__ONLUYEN_CACHED_QUESTIONS__ = [{
+        dataStandard: { stepId: '6b17e38ba70d9287d9f373e7', stepIndex: 32, options: ['a', 'b', 'c', 'd'] }
+      }];
+      window.postMessage({ type: 'ONLUYEN_RAW_TEST_DATA', payload: { questions: window.__ONLUYEN_CACHED_QUESTIONS__ } }, '*');
+    });
+    await twoChoicePage.waitForFunction(() => window.__ONLUYEN_RAW_DATA__?.questions?.[0]?.dataStandard?.options?.length === 4);
+    const missingFromApi = await send(twoChoicePage, { action: 'OL_PREPARE_EXAM' });
+    assert.equal(missingFromApi.ok, false);
+    assert.match(missingFromApi.error, /Mới đọc 2\/4 lựa chọn/);
+    await twoChoicePage.close();
+
+    console.log('OK: actual 16-question DOCX fixture, 2026 free-text/TinyMCE layout, shared CLI/extension driver, MCQ/TF/ESSAY autosave, reorder, incomplete sources and zero-click failures');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

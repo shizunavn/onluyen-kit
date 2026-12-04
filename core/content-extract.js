@@ -859,7 +859,7 @@
       source = input?.outerHTML ?? String(input ?? '');
       if (/<(?:math\b|mjx-|[A-Za-z][\w:-]*(?:\s|>))/i.test(source)) {
         const tree = markup(source, true);
-        const proseDocument = /<(?:p|div|li|br)\b/i.test(source);
+        const proseDocument = /<(?:p|div|li|br|table|tr|td|th)\b/i.test(source);
         let pending = '', lineHasMath = false;
         const append = value => {
           pending += value;
@@ -897,7 +897,7 @@
           segments.push({ format, raw });
           lineHasMath = true;
         };
-        const walk = (node, inAnswerArea = false) => {
+        const walk = (node, inAnswerArea = false, siblings = null, siblingIndex = -1) => {
           if (typeof node === 'string') { append(node); return; }
           const classes = (node.attrs.class || '').split(/\s+/);
           const answerArea = inAnswerArea || classes.includes('answer-input');
@@ -926,8 +926,38 @@
             else incomplete('MathJax chưa render: chưa có MathML/LaTeX gốc');
             return;
           }
+          if (node.name === 'sup' && /^[0o°]$/.test(xmlText(node).trim())) {
+            const nextSibling = siblings?.[siblingIndex + 1];
+            if (typeof nextSibling === 'string' && /^[CF](?![A-Za-z])/.test(nextSibling)) {
+              append('°');
+              return;
+            }
+          }
+          if (['table', 'tr'].includes(node.name)) {
+            flush();
+            append('\n');
+            let cellSeen = false;
+            node.nodes.forEach((child, index) => {
+              if (typeof child !== 'string' && ['td', 'th'].includes(child.name)) {
+                if (cellSeen) {
+                  flush();
+                  segments.push({ format: 'text', raw: '|' });
+                }
+                cellSeen = true;
+              }
+              walk(child, answerArea, node.nodes, index);
+            });
+            flush();
+            append('\n');
+            return;
+          }
+          if (['td', 'th'].includes(node.name)) {
+            node.nodes.forEach((child, index) => walk(child, answerArea, node.nodes, index));
+            flush();
+            return;
+          }
           if (['p', 'div', 'br', 'li'].includes(node.name)) append('\n');
-          node.nodes.forEach(child => walk(child, answerArea));
+          node.nodes.forEach((child, index) => walk(child, answerArea, node.nodes, index));
           if (['p', 'div', 'li'].includes(node.name)) append('\n');
         };
         walk(tree);
@@ -1073,7 +1103,7 @@
     const issues = [], warnings = [];
     for (const q of questions) {
       const choices = q.choices || [];
-      if (q.answerType !== 'SHORT' && choices.length < Math.max(2, q.expectedChoiceCount || 0)) {
+      if (!['SHORT', 'ESSAY'].includes(q.answerType) && choices.length < Math.max(2, q.expectedChoiceCount || 0)) {
         issues.push({
           number: q.number,
           id: q.sourceId || null,

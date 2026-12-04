@@ -447,12 +447,12 @@ $('btnDownloadPrompt').addEventListener('click', () => runPromptExport(async res
 }));
 
 $('btnSaveDb').addEventListener('click', async () => {
-  await updateBotStatus();
   const text = $('txtDatabase').value.trim();
   if (!text) {
     showMessage('Vui lòng dán JSON đáp án vào ô trước.', 'error');
     return;
   }
+  await updateBotStatus();
   setBusy(true);
   $('progressBox').className = 'progress-box show';
   $('progressBox').textContent = '📥 Đang nạp JSON...';
@@ -460,12 +460,20 @@ $('btnSaveDb').addEventListener('click', async () => {
     const res = await sendToPage({ action: 'OL_LOAD_DATABASE', json: text });
     if (!res?.ok) throw new Error(res?.error || 'Lỗi nạp database.');
     const normalizedJson = res.json || text;
-    $('txtDatabase').value = normalizedJson;
-    await chrome.storage.local.set({ [savedDbStorageKey()]: normalizedJson });
+    if (!res.partial) {
+      $('txtDatabase').value = normalizedJson;
+      await chrome.storage.local.set({ [savedDbStorageKey()]: normalizedJson });
+    } else {
+      $('txtDatabase').value = text;
+    }
     if (res.partial && res.skipped?.length) {
       const nums = res.skipped.map(item => `Câu ${item.number}`).join(', ');
+      const hasExpiredSnapshot = res.skipped.some(item => item.code === 'SNAPSHOT_EXPIRED');
+      const hint = hasExpiredSnapshot
+        ? ' (Snapshot đã hết hạn do tải lại trang/extension — hãy bấm "Copy Prompt" hoặc "Tải file" lại để lấy snapshot_id mới.)'
+        : '';
       $('progressBox').className = 'progress-box show warn';
-      $('progressBox').textContent = `⚠️ Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu: ${nums}). Bấm "Bắt đầu Tự Điền" để làm các câu hợp lệ hoặc "Xuất báo cáo lỗi" để xem chi tiết.`;
+      $('progressBox').textContent = `⚠️ Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu: ${nums}).${hint} Bấm "Bắt đầu Tự Điền" để làm các câu hợp lệ hoặc "Xuất báo cáo lỗi" để xem chi tiết.`;
       showMessage(`Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu).`, 'info');
     } else {
       $('progressBox').className = 'progress-box show';
@@ -520,13 +528,13 @@ $('btnAiSolve').addEventListener('click', async () => {
 $('btnStartBot').addEventListener('click', async () => {
   setBusy(true);
   try {
+    const databaseText = $('txtDatabase').value.trim();
     await updateBotStatus();
     $('progressBox').className = 'progress-box show';
-    const databaseText = $('txtDatabase').value.trim();
     $('progressBox').textContent = '🚀 Đang xác minh và bắt đầu tự điền...';
     const res = await sendToPage({ action: 'OL_START_BOT', ...(databaseText ? { json: databaseText } : {}) });
     if (!res?.ok) throw new Error(res?.error || 'Không thể khởi chạy bot.');
-    if (res.json) $('txtDatabase').value = res.json;
+    if (!res.partial && res.json) $('txtDatabase').value = res.json;
     $('resumeBanner').className = 'resume-banner';
   } catch (e) {
     showProgressError(e);

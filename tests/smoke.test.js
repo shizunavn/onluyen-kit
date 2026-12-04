@@ -26,11 +26,16 @@ for (const id of new Set(referencedIds)) {
   assert.match(html, new RegExp(`id=["']${id}["']`), `popup.html thiếu #${id}`);
 }
 
-const touchStart = html.indexOf('@media (max-width: 500px), (pointer: coarse)');
+const touchStart = html.indexOf('@media (max-width: 400px), (pointer: coarse)');
 const touchCss = touchStart >= 0 ? html.slice(touchStart, html.indexOf('</style>', touchStart)) : '';
 const resumeTouchRule = /\.resume-banner button[^{]*\{([^}]*)\}/.exec(touchCss);
 assert.ok(resumeTouchRule, 'Popup phải khai báo kích thước nút resume cho màn hình cảm ứng');
 assert.match(resumeTouchRule[1], /min-height:\s*44px/, 'Nút resume banner phải cao tối thiểu 44px (chuẩn chạm iOS)');
+assert.doesNotMatch(
+  html.slice(0, html.indexOf('@media')),
+  /max-width:\s*100vw/,
+  'Không đặt max-width: 100vw ở body desktop vì Chrome/Edge popup sẽ bị co về ~254px'
+);
 
 const startHandlerStart = popup.indexOf("$('btnStartBot').addEventListener");
 const startHandlerEnd = popup.indexOf("$('btnStopBot').addEventListener", startHandlerStart);

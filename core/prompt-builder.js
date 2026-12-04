@@ -66,11 +66,13 @@
       `   {"snapshot_id": "${snapshotId}", "answers": [`,
       '     {"cau": 1, "id": "123456", "loai": "MCQ", "dap_an": "A"},',
       '     {"cau": 2, "id": "123457", "loai": "TF", "dap_an": {"a": "Đúng", "b": "Sai", "c": "Đúng", "d": "Sai"}},',
-      '     {"cau": 3, "id": "123458", "loai": "SHORT", "dap_an": "2"}',
+      '     {"cau": 3, "id": "123458", "loai": "SHORT", "dap_an": "2"},',
+      '     {"cau": 4, "id": "123459", "loai": "ESSAY", "dap_an": "Nội dung bài làm tự luận..."}',
       '   ]}',
       '   (Hoặc trả mảng JSON [...] trực tiếp, giữ đúng trường "cau", "id" nếu có, "loai" và "dap_an".)',
       '3. Nếu phương án có ghi "id_dap_an" hoặc "anh_dap_an" (lựa chọn bằng hình ảnh), hãy giữ kèm "id_dap_an" hoặc chỉ trả chữ cái "dap_an" theo đúng đề này; không cần chép chuỗi base64 dài.',
       '4. Với câu Trả lời ngắn (SHORT), giữ nguyên dấu phẩy, dấu trừ hoặc ký hiệu cần nhập.',
+      '5. Với câu Tự luận / Nhập văn bản (ESSAY), trả về nội dung bài làm đầy đủ dạng chuỗi trong "dap_an" (nếu đề có các ý a, b, c, d bên trong thì ghi rõ từng ý và giải thích ngắn gọn nếu cần).',
       '',
       'DANH SÁCH CÂU HỎI:',
       ''
@@ -85,6 +87,8 @@
         lines.push('Loại câu hỏi: Đúng/Sai cho từng ý.');
       } else if (q.answerType === 'SHORT' || q.typeAnswer === 'SHORT') {
         lines.push('Loại câu hỏi: Trả lời ngắn. Trả về chính xác nội dung cần nhập vào ô đáp án.');
+      } else if (q.answerType === 'ESSAY' || q.typeAnswer === 'ESSAY') {
+        lines.push('Loại câu hỏi: Tự luận / Nhập văn bản tự do (ESSAY). Trả về đầy đủ nội dung bài làm vào "dap_an".');
       }
       if (q.choices && q.choices.length > 0) {
         lines.push('Các phương án:');

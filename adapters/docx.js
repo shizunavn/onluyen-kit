@@ -22,16 +22,28 @@
     ? require('./step-school')
     : root.OnluyenKit?.adapters?.stepSchool;
 
+  const DOCX_QUESTION_SELECTOR = '.sections > .question[id], .sections > .scroll-rest > .question[id]';
+  const DOCX_COMPONENT_SELECTOR = 'app-docx-question-multiple-choice, app-docx-question-true-false-test, app-docx-question-free-text';
+
+  function allDocxQuestionNodes() {
+    return [...document.querySelectorAll(DOCX_QUESTION_SELECTOR)];
+  }
+
   function docxQuestionRoots() {
-    return [...document.querySelectorAll('.sections > .question[id]')]
-      .filter(rootEl => rootEl.querySelector('app-docx-question-multiple-choice, app-docx-question-true-false-test'));
+    return allDocxQuestionNodes()
+      .filter(rootEl => rootEl.querySelector(DOCX_COMPONENT_SELECTOR));
   }
 
   function matches() {
-    return /^\/school\/test\/docx\//.test(location.pathname) || docxQuestionRoots().length > 0;
+    return /^\/(?:school\/test|tests)\/docx\//.test(location.pathname)
+      || !!document.querySelector('app-test-step-docx-2026, app-content-question-2026')
+      || docxQuestionRoots().length > 0;
   }
 
   function extractDocxQuestions() {
+    const apiQuestions = typeof window !== 'undefined' && Array.isArray(window.__ONLUYEN_RAW_DATA__?.questions)
+      ? extract.parseApiQuestions(window.__ONLUYEN_RAW_DATA__.questions)
+      : [];
     return docxQuestionRoots().filter(domUtils.isVisible).map(rootEl => {
       const number = Number(domUtils.cleanText(rootEl.querySelector('.quetion-number, .question-number')?.innerText).match(/Câu\s*:?\s*(\d+)/i)?.[1]);
       const promptElement = rootEl.querySelector('.content-question');
@@ -41,8 +53,10 @@
         else if (materials.length && previous.matches('.question')) break;
       }
       const materialPrompt = materials.map(extract.text).filter(Boolean).join('\n');
-      const tf = !!rootEl.querySelector('app-docx-question-true-false-test');
-      const choices = [...rootEl.querySelectorAll('.options > .option')].map((option, index) => ({
+      const freeText = !!rootEl.querySelector('app-docx-question-free-text');
+      const tf = !freeText && !!rootEl.querySelector('app-docx-question-true-false-test');
+      const answerType = freeText ? 'ESSAY' : tf ? 'TF' : 'MCQ';
+      const choices = freeText ? [] : [...rootEl.querySelectorAll('.options > .option')].map((option, index) => ({
         label: tf
           ? domUtils.normalizeSubQuestionKey(option.querySelector('.item-option')?.innerText, index)
           : domUtils.cleanText(option.querySelector('.item-answer')?.innerText),
@@ -51,17 +65,32 @@
         idOption: option.dataset.idOption,
         images: domUtils.choiceImages(option)
       }));
+      const apiMatch = apiQuestions.find(item => {
+        if (rootEl.id && item.stepId) return String(item.stepId) === String(rootEl.id);
+        if (rootEl.id && item.sourceId) return String(item.sourceId) === String(rootEl.id);
+        return !!number && item.number === number;
+      });
+      const apiExpectedCount = Number(apiMatch?.expectedChoiceCount) || 0;
+      const expectedChoiceCount = freeText
+        ? 0
+        : (apiExpectedCount > 0 ? apiExpectedCount : (choices.length >= 2 ? choices.length : 4));
+      const prompt = materialPrompt
+        ? domUtils.cleanText(`[Đoạn tư liệu: ${materialPrompt}]\n${extract.text(promptElement)}`)
+        : extract.text(promptElement);
+      const text = domUtils.cleanText([
+        prompt,
+        ...choices.map(c => `${c.label}${tf ? ')' : '.'} ${c.text}`)
+      ].join('\n'));
       return {
         number,
         sourceId: rootEl.id,
-        answerType: tf ? 'TF' : 'MCQ',
+        answerType,
         origin: 'dom',
         ...(!matcher.toPromptContent(extract.metadata(promptElement)).ok ? { readError: 'Nội dung câu DOCX chưa render.' } : {}),
-        prompt: materialPrompt
-          ? domUtils.cleanText(`[Đoạn tư liệu: ${materialPrompt}]\n${extract.text(promptElement)}`)
-          : extract.text(promptElement),
+        prompt,
+        text,
         choices,
-        expectedChoiceCount: 4,
+        expectedChoiceCount,
         math_content: {
           version: 1,
           question: materialPrompt
@@ -89,8 +118,8 @@
         issues.push({ number, id: null, status: 'incomplete', code: 'NOT_RENDERED', reason: 'Chưa đọc được nội dung câu DOCX trên giao diện.', source: [] });
       }
     }
-    for (const rootEl of document.querySelectorAll('.sections > .question[id]')) {
-      if (!rootEl.querySelector('app-docx-question-multiple-choice, app-docx-question-true-false-test')) {
+    for (const rootEl of allDocxQuestionNodes()) {
+      if (!rootEl.querySelector(DOCX_COMPONENT_SELECTOR)) {
         issues.push({
           number: Number(domUtils.cleanText(rootEl.querySelector('.quetion-number, .question-number')?.innerText).match(/Câu\s*:?\s*(\d+)/i)?.[1]) || null,
           id: rootEl.id,
@@ -143,7 +172,7 @@
   function ctxHasCompleteChoices(question) {
     if (question.readError) return false;
     if (!matcher.toPromptContent(question.math_content?.question || question.prompt).ok) return false;
-    return question.answerType === 'SHORT' || (
+    return ['SHORT', 'ESSAY'].includes(question.answerType) || (
       question.choices.length >= Math.max(2, question.expectedChoiceCount || 0)
       && question.choices.every(choice => matcher.toPromptContent(choice.math_content || choice.text).ok || choice.images?.length)
     );
@@ -168,12 +197,138 @@
     throw ctx.matchFailure(report);
   }
 
+  function freeTextEditorElements(rootEl) {
+    const container = rootEl?.querySelector('app-docx-question-free-text');
+    if (!container) return null;
+    const editorEl = container.querySelector('app-tinymce-textarea editor, editor');
+    const toxEl = container.querySelector('.tox-tinymce');
+    const iframe = container.querySelector('iframe.tox-edit-area__iframe, iframe');
+    const textarea = container.querySelector('editor > textarea, textarea');
+    const body = iframe?.contentDocument?.body || null;
+    const editorId = body?.dataset?.id
+      || (iframe?.id ? iframe.id.replace(/_ifr$/, '') : null)
+      || textarea?.id
+      || null;
+    return { container, editorEl, toxEl, iframe, textarea, body, editorId };
+  }
+
+  function isFreeTextDisabled(editor) {
+    if (!editor) return true;
+    return editor.editorEl?.getAttribute('aria-disabled') === 'true'
+      || editor.toxEl?.getAttribute('aria-disabled') === 'true'
+      || editor.body?.getAttribute('contenteditable') === 'false'
+      || !!editor.textarea?.disabled
+      || !!editor.textarea?.readOnly;
+  }
+
+  function normalizeFreeText(value) {
+    return String(value ?? '')
+      .replace(/\u00a0/g, ' ')
+      .normalize('NFC')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function readFreeTextValue(rootEl) {
+    const editor = freeTextEditorElements(rootEl);
+    if (!editor) return '';
+    const body = editor.iframe?.contentDocument?.body;
+    if (body) return normalizeFreeText(body.innerText ?? body.textContent ?? '');
+    if (editor.textarea) return normalizeFreeText(domUtils.cleanText(editor.textarea.value));
+    return '';
+  }
+
+  function textToTinyMceHtml(value) {
+    const escapeHtml = raw => String(raw)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    return String(value ?? '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`)
+      .join('');
+  }
+
+  function setTinyMceViaPageBridge(editorId, html, text) {
+    if (!editorId || typeof window === 'undefined' || typeof window.postMessage !== 'function') {
+      return Promise.resolve({ ok: false, usedTinymce: false });
+    }
+    const requestId = `ol_tinymce_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMessage);
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const onMessage = event => {
+        if (event.source !== window || event.data?.type !== 'ONLUYEN_SET_TINYMCE_RESULT') return;
+        if (event.data.requestId !== requestId) return;
+        finish(event.data);
+      };
+      const timer = setTimeout(() => finish({ ok: false, usedTinymce: false }), 200);
+      window.addEventListener('message', onMessage);
+      window.postMessage({ type: 'ONLUYEN_SET_TINYMCE', requestId, editorId, html, text }, '*');
+    });
+  }
+
+  function applyFreeTextFallback(editor, html, value) {
+    const body = editor.iframe?.contentDocument?.body;
+    if (body) {
+      const doc = editor.iframe.contentDocument;
+      try {
+        editor.iframe.contentWindow?.focus?.();
+        body.focus?.();
+      } catch (_error) {}
+      let inserted = false;
+      try {
+        doc.execCommand('selectAll', false, null);
+        inserted = doc.execCommand('insertText', false, value);
+      } catch (_error) {}
+      if (!inserted || normalizeFreeText(body.innerText ?? body.textContent ?? '') !== normalizeFreeText(value)) {
+        body.innerHTML = html;
+      }
+      try {
+        body.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+      } catch (_error) {
+        body.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      body.dispatchEvent(new Event('change', { bubbles: true }));
+      body.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ' ' }));
+      body.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+    if (editor.textarea) {
+      const descriptor = typeof HTMLTextAreaElement !== 'undefined'
+        ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
+        : null;
+      const nextValue = body ? html : value;
+      if (descriptor?.set) descriptor.set.call(editor.textarea, nextValue);
+      else editor.textarea.value = nextValue;
+      editor.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      editor.textarea.dispatchEvent(new Event('change', { bubbles: true }));
+      editor.textarea.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+  }
+
   function docxAnswerPlan(question, rootEl, entry, validation) {
     if (entry.type === 'MCQ') {
       const choice = stepSchool.verifiedLiveMcqChoice(stepSchool.currentMcqChoices(rootEl), entry, validation);
       const target = choice?.element.querySelector('.item-answer');
       if (!target) throw new Error(`Câu ${question.number}: không tìm thấy lựa chọn DOCX đã xác minh.`);
-      return [{ target, peers: [...rootEl.querySelectorAll('app-docx-question-multiple-choice .item-answer')] }];
+      return [{ kind: 'MCQ', target, peers: [...rootEl.querySelectorAll('app-docx-question-multiple-choice .item-answer')] }];
+    }
+    if (entry.type === 'ESSAY') {
+      const editor = freeTextEditorElements(rootEl);
+      if (!editor) throw new Error(`Câu ${question.number}: không tìm thấy khung soạn thảo tự luận DOCX.`);
+      if (isFreeTextDisabled(editor)) throw new Error(`Câu ${question.number}: khung soạn thảo tự luận DOCX đang bị khóa.`);
+      if (!editor.body && !editor.textarea) {
+        throw new Error(`Câu ${question.number}: khung soạn thảo TinyMCE chưa sẵn sàng.`);
+      }
+      return [{ kind: 'ESSAY', target: editor.iframe || editor.textarea, editor, value: String(entry.answer ?? '').trim() }];
     }
     if (entry.type !== 'TF') throw new Error(`Câu ${question.number}: dạng DOCX chưa hỗ trợ ${entry.type}.`);
     const rows = [...rootEl.querySelectorAll('app-docx-question-true-false-test .options > .option')];
@@ -189,7 +344,7 @@
       if (domUtils.truthValue(value) === null || candidates.length !== 1) {
         throw new Error(`Câu ${question.number}, ý ${key}: thiếu nút Đúng/Sai DOCX.`);
       }
-      return { target: candidates[0], peers };
+      return { kind: 'TF', target: candidates[0], peers };
     });
   }
 
@@ -218,8 +373,9 @@
     }
 
     let completed = 0;
-    const selected = control => control.target.classList.contains('active')
-      && control.peers.filter(el => el.classList.contains('active')).length === 1;
+    const isItemActive = el => el.classList.contains('active') || !!el.closest('.option')?.classList.contains('active');
+    const selected = control => isItemActive(control.target)
+      && control.peers.filter(isItemActive).length === 1;
 
     for (const plan of prePlans) {
       if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
@@ -232,6 +388,33 @@
         for (const control of controls) {
           if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
           ctx.assertLiveQuestion(plan.question.number);
+          if (control.kind === 'ESSAY') {
+            const expectedText = normalizeFreeText(control.value);
+            const alreadyRecorded = readFreeTextValue(rootEl) === expectedText
+              && stepSchool.questionRecordedState(plan.question.number) === true;
+            if (!alreadyRecorded) {
+              rootEl.scrollIntoView({ block: 'center' });
+              const editor = freeTextEditorElements(rootEl);
+              if (!editor || isFreeTextDisabled(editor) || (!editor.body && !editor.textarea)) {
+                throw new Error(`Câu ${plan.question.number}: khung soạn thảo tự luận DOCX chưa sẵn sàng.`);
+              }
+              const html = textToTinyMceHtml(control.value);
+              const bridge = await setTinyMceViaPageBridge(editor.editorId, html, control.value);
+              if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
+              if (!bridge?.usedTinymce || readFreeTextValue(rootEl) !== expectedText) {
+                applyFreeTextFallback(editor, html, control.value);
+              }
+              const applied = await domUtils.waitForCondition(
+                () => readFreeTextValue(rootEl) === expectedText,
+                3000,
+                50,
+                ctx.isActive
+              );
+              if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
+              if (!applied) throw new Error(`Câu ${plan.question.number}: trang DOCX chưa ghi nhận nội dung tự luận.`);
+            }
+            continue;
+          }
           if (!control.target.isConnected || control.target.getAttribute('aria-disabled') === 'true') {
             throw new Error(`Câu ${plan.question.number}: nút DOCX chưa sẵn sàng.`);
           }
@@ -244,7 +427,10 @@
           }
         }
         const saved = await domUtils.waitForCondition(
-          () => controls.every(selected) && stepSchool.questionRecordedState(plan.question.number) === true,
+          () => controls.every(control => control.kind === 'ESSAY'
+            ? readFreeTextValue(rootEl) === normalizeFreeText(control.value)
+            : selected(control))
+            && stepSchool.questionRecordedState(plan.question.number) === true,
           4000,
           80,
           ctx.isActive
@@ -271,6 +457,7 @@
   return {
     name: 'docx',
     matches,
+    allDocxQuestionNodes,
     docxQuestionRoots,
     extractVisibleQuestions: extractDocxQuestions,
     collectAllQuestions,

@@ -652,7 +652,7 @@
       if (q.sourceId) ids.add(String(q.sourceId));
 
       const choices = q.choices || [];
-      if (q.readError || q.answerType !== 'SHORT' && choices.length < Math.max(2, q.expectedChoiceCount || 0)) {
+      if (q.readError || !['SHORT', 'ESSAY'].includes(q.answerType) && choices.length < Math.max(2, q.expectedChoiceCount || 0)) {
         const issue = add(q, { status: 'incomplete', code: 'NOT_RENDERED', reason: 'Chưa đọc đủ lựa chọn.' });
         recordSkipped(q, issue);
       }
@@ -724,7 +724,9 @@
       const types = {
         MCQ: 'MCQ', SINGLE: 'MCQ', SINGLE_CHOICE: 'MCQ', 0: 'MCQ',
         TF: 'TF', TRUE_FALSE: 'TF', 1: 'TF',
-        SHORT: 'SHORT', SA: 'SHORT', SHORT_ANSWER: 'SHORT', FILL_IN: 'SHORT', 2: 'SHORT'
+        SHORT: 'SHORT', SA: 'SHORT', SHORT_ANSWER: 'SHORT', FILL_IN: 'SHORT', 2: 'SHORT',
+        ESSAY: 'ESSAY', FREE_TEXT: 'ESSAY', FREETEXT: 'ESSAY', 'FREE-TEXT': 'ESSAY',
+        TEXT: 'ESSAY', TL: 'ESSAY', TU_LUAN: 'ESSAY', WRITING: 'ESSAY', OPEN: 'ESSAY'
       };
       if (types[declared] !== q.answerType) {
         warnings.push({
@@ -761,17 +763,37 @@
       }
 
       const answer = entry.dap_an ?? entry.answer ?? entry.a;
-      if (q.answerType === 'SHORT') {
-        if (answer == null || String(answer).trim() === '') {
-          const issue = add(q, { code: 'MISSING_ANSWER', reason: 'Thiếu đáp án trả lời ngắn.' });
+      if (q.answerType === 'SHORT' || q.answerType === 'ESSAY') {
+        let textAnswer = '';
+        if (q.answerType === 'ESSAY' && Array.isArray(answer)) {
+          textAnswer = answer.map(item => item == null ? '' : String(item).trim()).filter(Boolean).join('\n');
+        } else if (q.answerType === 'ESSAY' && answer && typeof answer === 'object') {
+          textAnswer = Object.entries(answer)
+            .map(([k, v]) => v == null || String(v).trim() === '' ? '' : `${k}) ${String(v).trim()}`)
+            .filter(Boolean)
+            .join('\n');
+        } else if (answer != null) {
+          textAnswer = String(answer).trim();
+        }
+        if (!textAnswer) {
+          const issue = add(q, {
+            code: 'MISSING_ANSWER',
+            reason: q.answerType === 'ESSAY' ? 'Thiếu đáp án tự luận/nhập văn bản.' : 'Thiếu đáp án trả lời ngắn.'
+          });
           recordSkipped(q, issue);
         }
         if (issues.length === start) {
           mappings.push({
             question: q,
             entry,
-            answer: String(answer).trim(),
-            verification: { version: 1, basis: 'structured', reason: 'ID/nội dung câu khớp và giá trị trả lời ngắn hợp lệ' }
+            answer: textAnswer,
+            verification: {
+              version: 1,
+              basis: 'structured',
+              reason: q.answerType === 'ESSAY'
+                ? 'ID/nội dung câu khớp và nội dung bài làm tự luận hợp lệ'
+                : 'ID/nội dung câu khớp và giá trị trả lời ngắn hợp lệ'
+            }
           });
         }
         continue;

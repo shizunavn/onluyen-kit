@@ -109,4 +109,40 @@
     } catch (_) {}
     return res;
   };
+
+  window.addEventListener('message', function(event) {
+    if (event.source !== window || event.data?.type !== 'ONLUYEN_SET_TINYMCE') return;
+    const { requestId, editorId, html } = event.data;
+    try {
+      const tinymce = window.tinymce;
+      const editor = tinymce?.get?.(editorId) || tinymce?.editors?.find?.(item => item?.id === editorId) || null;
+      if (!editor) {
+        window.postMessage({ type: 'ONLUYEN_SET_TINYMCE_RESULT', requestId, ok: false, usedTinymce: false }, '*');
+        return;
+      }
+      editor.focus?.();
+      editor.setContent(String(html ?? ''));
+      editor.save?.();
+      editor.setDirty?.(true);
+      editor.fire?.('input');
+      editor.fire?.('change');
+      editor.fire?.('keyup');
+      editor.fire?.('blur');
+      const element = editor.getElement?.();
+      if (element) {
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+        element.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+      window.postMessage({ type: 'ONLUYEN_SET_TINYMCE_RESULT', requestId, ok: true, usedTinymce: true }, '*');
+    } catch (err) {
+      window.postMessage({
+        type: 'ONLUYEN_SET_TINYMCE_RESULT',
+        requestId,
+        ok: false,
+        usedTinymce: false,
+        error: err?.message || 'TinyMCE error'
+      }, '*');
+    }
+  });
 })();

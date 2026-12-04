@@ -245,6 +245,16 @@ for (const saved of ['2x-3y≤5.', math.metadata('2x-3y≤5.', 'inferred')]) {
 }
 assert.equal(math.resolveChoice([{ text: '$12$' }, { text: '$\\frac{1}{2}$' }], '12').status, 'incomplete');
 assert.equal(math.resolveChoice([{ text: 'x2+y>1' }, mixedChoices[3]], 'x2+y>1').status, 'incomplete');
+const tablePrompt = math.toPromptContent('<p>Cho bảng số liệu:</p><table class="table table-bordered"><tbody><tr><td>Vĩ độ</td><td>00</td><td>200</td></tr><tr><td>Nhiệt độ trung bình năm</td><td>24,5</td><td>-0,6</td></tr></tbody></table><p>3<sup>0</sup>C và 2<sup>0</sup></p>');
+assert.equal(tablePrompt.ok, true);
+assert.ok(tablePrompt.text.includes('Vĩ độ | 00 | 200'));
+assert.ok(tablePrompt.text.includes('Nhiệt độ trung bình năm | 24,5 | -0,6'));
+assert.ok(tablePrompt.text.includes('3°C'));
+assert.ok(tablePrompt.text.includes('20'));
+const essayQuestion = { number: 40, sourceId: '6b12d462cb432f936b816d70', answerType: 'ESSAY', origin: 'dom', prompt: 'Trình bày các ý a, b, c, d.', choices: [], expectedChoiceCount: 0 };
+assert.equal(math.validateExam([essayQuestion], [{ cau: 40, id: essayQuestion.sourceId, loai: 'FREE_TEXT', dap_an: 'a) Đúng\nb) Sai' }]).mappings[0].answer, 'a) Đúng\nb) Sai');
+assert.equal(math.validateExam([essayQuestion], [{ cau: 40, id: essayQuestion.sourceId, loai: 'ESSAY', dap_an: { a: 'Đúng', b: 'Sai' } }]).mappings[0].answer, 'a) Đúng\nb) Sai');
+assert.equal(math.validateExam([essayQuestion], [{ cau: 40, id: essayQuestion.sourceId, loai: 'ESSAY', dap_an: '   ' }]).ok, false);
 for (let exponent = 1; exponent <= 20; exponent++) {
   const source = `$x^{${exponent}}$`;
   assert.equal(math.compare(source, `<math><msup><mi>x</mi><mn>${exponent}</mn></msup></math>`).status, 'equal');

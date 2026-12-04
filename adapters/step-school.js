@@ -180,7 +180,7 @@
   }
 
   function mcqOptionElements(rootEl) {
-    if (rootEl?.matches?.('.sections > .question[id]')) {
+    if (rootEl?.matches?.('.sections > .question[id], .sections > .scroll-rest > .question[id]')) {
       return [...rootEl.querySelectorAll('app-docx-question-multiple-choice .options > .option')].filter(domUtils.isVisible);
     }
     return [...(rootEl || document).querySelectorAll('.question-option, .select-item')].filter(domUtils.isVisible);

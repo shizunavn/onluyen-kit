@@ -255,14 +255,16 @@ function validateAndEnrichAnswers(rawAnswers, questions) {
   return validation.mappings.map(({ question, entry, choice: verifiedChoice, answer, verification }) => {
     const proof = { verification, ...(entry.snapshot_id ? { snapshot_id: entry.snapshot_id } : {}),
       ...(entry.noi_dung_cau_hoi && entry.noi_dung_cau_hoi !== question.prompt ? { noi_dung_cau_hoi_goc: entry.noi_dung_cau_hoi } : {}) };
-    if (question.answerType === 'SHORT') {
+    if (question.answerType === 'SHORT' || question.answerType === 'ESSAY') {
       const value = String(answer ?? '').trim();
-      if (!value) throw new Error(`Đáp án trả lời ngắn câu ${question.number} không hợp lệ.`);
+      if (!value) {
+        throw new Error(`Đáp án ${question.answerType === 'ESSAY' ? 'tự luận' : 'trả lời ngắn'} câu ${question.number} không hợp lệ.`);
+      }
       return {
         ...proof,
         cau: question.number,
         id: question.sourceId,
-        loai: 'SHORT',
+        loai: question.answerType,
         dap_an: value,
         math_content: { version: 1, question: question.math_content?.question || math.metadata(question.prompt) },
         noi_dung_cau_hoi: question.prompt
@@ -628,7 +630,7 @@ async function login(page, credentialState) {
 }
 
 async function enterTest(page) {
-  const activeStepSelector = '#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id]';
+  const activeStepSelector = '#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .sections > .scroll-rest > .question[id], app-test-step-docx-2026';
   try {
     await page.waitForFunction(selector => {
       if (document.querySelector(selector)) return true;
@@ -895,7 +897,7 @@ async function inspectTestStatus(page) {
     await page.waitForFunction(() => {
       const text = document.body?.innerText || '';
       return /Bài tập đã được hoàn thành|Điểm số/i.test(text)
-        || !!document.querySelector('#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .btn-test');
+        || !!document.querySelector('#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .sections > .scroll-rest > .question[id], app-test-step-docx-2026, .btn-test');
     }, { timeout: 15000 });
   } catch (_error) {}
   return page.evaluate(() => {
