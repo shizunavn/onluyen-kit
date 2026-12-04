@@ -323,7 +323,7 @@ async function updateBotStatus() {
     $('statusText').textContent = `Đã kết nối · ${res.route || 'Bài kiểm tra'}`;
 
     const pageVersion = res.version;
-    const extensionVersion = chrome.runtime.getManifest().version;
+    const extensionVersion = chrome.runtime.getManifest?.().version;
     if (pageVersion && pageVersion !== extensionVersion) {
       $('statusDot').className = 'dot bad';
       $('statusText').textContent = `Trang đang chạy bản ${pageVersion} — tải lại trang (F5)`;
@@ -828,7 +828,7 @@ $('copyDiscord').addEventListener('click', async () => {
 
 $('copyFeedback').addEventListener('click', async () => {
   try {
-    const version = chrome.runtime.getManifest().version;
+    const version = chrome.runtime.getManifest?.().version;
     const template = [
       'Báo lỗi OnluyenKit',
       `Phiên bản extension: ${version}`,
