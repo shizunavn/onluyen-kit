@@ -18,6 +18,14 @@
   const debugLogger = domUtils.createDebugLogger();
   const runtimeSendMessage = domUtils.runtimeSendMessage;
 
+  function readManifestVersion() {
+    try {
+      return chrome.runtime.getManifest?.().version || null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
   function injectHookScript() {
     const injectFromBackground = () => {
       runtimeSendMessage({ action: 'OL_INJECT_HOOK' }).catch(() => {
@@ -1151,7 +1159,7 @@
       );
       sendResponse({
         ok: true,
-        version: chrome.runtime.getManifest().version,
+        version: readManifestVersion(),
         url: location.href,
         route: routeLabel(),
         hasApiData,
