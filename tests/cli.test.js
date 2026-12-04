@@ -242,9 +242,14 @@ assert.deepEqual(shuffledTf.matched[0].noi_dung_cac_y, {
 
 (async () => {
   const executablePath = [
+    process.env.CHROME_PATH,
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
-  ].find(file => fs.existsSync(file));
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  ].filter(Boolean).find(file => fs.existsSync(file));
   assert.ok(executablePath, 'Không tìm thấy Chrome hoặc Edge cho CLI test');
   const browser = await puppeteer.launch({ executablePath, headless: true });
   const cliImagePayload = await geminiImageParts([{
