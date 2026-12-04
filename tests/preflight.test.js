@@ -132,7 +132,15 @@ async function installApiDelivery(page) {
   }, answerText);
 }
 (async () => {
-  const executablePath = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(f => fs.existsSync(f));
+  const executablePath = [
+    process.env.CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  ].filter(Boolean).find(file => fs.existsSync(file));
   const browser = await puppeteer.launch({ executablePath, headless: true });
   try {
     const page = await mount(browser);
