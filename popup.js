@@ -327,11 +327,9 @@ async function updateBotStatus() {
     const stalePage = Boolean(extensionVersion) && pageVersion !== extensionVersion;
     if (stalePage) {
       $('statusDot').className = 'dot bad';
-      $('statusText').textContent = pageVersion
-        ? `Trang đang chạy bản ${pageVersion} — tải lại trang (F5)`
-        : 'Trang đang chạy code cũ — tải lại trang (F5)';
+      $('statusText').textContent = `${$('statusText').textContent} — cần tải lại trang`;
       showMessage(
-        `Extension ${extensionVersion} đã cài nhưng tab Onluyen vẫn chạy code cũ. Tải lại tab để nạp bản mới.`,
+        `Extension ${extensionVersion} đã cài nhưng tab Onluyen vẫn chạy code cũ${pageVersion ? ` (${pageVersion})` : ''}. Tải lại tab để nạp bản mới.`,
         'error'
       );
     }
