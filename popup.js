@@ -12,6 +12,35 @@ const STORE_PAID   = 'onluyen_paid_keys';
 const STORE_FREE   = 'onluyen_free_keys';
 const STORE_STATES = 'onluyen_key_states';
 const STORE_SAVED_DB = 'onluyen_saved_db';
+const STORE_BOT_RUN = 'onluyen_bot_run';
+
+const botRunKey = examKey => `${STORE_BOT_RUN}:${examKey}`;
+
+async function copyText(text) {
+  const value = String(text ?? '');
+  try {
+    await navigator.clipboard.writeText(value);
+    return;
+  } catch (_error) {
+    // WebKit (Orion iOS) mất user activation sau await: dùng textarea + execCommand.
+  }
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '-1000px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, area.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } finally {
+    area.remove();
+  }
+  if (!ok) throw new Error('Không sao chép được vào clipboard. Hãy giữ nút lâu hơn rồi thử lại.');
+}
 
 function savedDbStorageKey(url = state.tab?.url) {
   try {
@@ -175,7 +204,28 @@ async function currentOnluyenTab() {
   return candidates[0];
 }
 
-async function sendToPage(message, timeoutMs = ['OL_CALL_AI_SOLVE', 'OL_GET_AI_PROMPT', 'OL_LOAD_DATABASE', 'OL_VALIDATE_DATABASE', 'OL_START_BOT'].includes(message.action) ? 600000 : 15000) {
+async function reinjectContentScripts(tabId) {
+  const files = chrome.runtime.getManifest()?.content_scripts?.[0]?.js || [];
+  if (!files.length || !chrome.scripting?.executeScript) return false;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files });
+    return true;
+  } catch (_error) {
+    return false;
+  }
+}
+
+async function sendMessageToTab(tabId, payload) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, payload);
+  } catch (error) {
+    // Orion iOS: content script có thể chưa chạy tới tab đang mở -> tự tiêm lại 1 lần.
+    if (!(await reinjectContentScripts(tabId))) throw error;
+    return await chrome.tabs.sendMessage(tabId, payload);
+  }
+}
+
+async function sendToPage(message, timeoutMs = ['OL_CALL_AI_SOLVE', 'OL_GET_AI_PROMPT', 'OL_LOAD_DATABASE', 'OL_VALIDATE_DATABASE', 'OL_START_BOT', 'OL_RESUME_BOT'].includes(message.action) ? 600000 : 15000) {
   if (!state.tab?.id) throw new Error('Không tìm thấy tab Onluyen đang mở.');
   const tabId = state.tab.id;
   const examKey = state.status?.examKey;
@@ -183,7 +233,7 @@ async function sendToPage(message, timeoutMs = ['OL_CALL_AI_SOLVE', 'OL_GET_AI_P
   let timer;
   try {
     response = await Promise.race([
-      chrome.tabs.sendMessage(tabId, { ...message, examKey }).catch(() => {
+      sendMessageToTab(tabId, { ...message, examKey }).catch(() => {
         throw new Error('Chưa kết nối được trang. Hãy tải lại tab Onluyen (F5).');
       }),
       new Promise((_, reject) => {
@@ -206,12 +256,41 @@ async function sendToPage(message, timeoutMs = ['OL_CALL_AI_SOLVE', 'OL_GET_AI_P
   return response;
 }
 
+async function renderResumeBanner(examKey, botRunning) {
+  const banner = $('resumeBanner');
+  const text = $('resumeText');
+  const resumeBtn = $('btnResumeBot');
+  if (!banner || !text || !resumeBtn) return;
+  const hide = () => { banner.className = 'resume-banner'; };
+  if (!examKey || botRunning) return hide();
+  const key = botRunKey(examKey);
+  let record = null;
+  try {
+    record = (await chrome.storage.local.get(key))[key] || null;
+  } catch (_error) {
+    return hide();
+  }
+  if (!record || !record.total) return hide();
+  if (record.done) {
+    // Giữ bản ghi tới khi người dùng bấm "Bỏ qua": xoá ngay sẽ làm banner biến mất ở lần poll kế tiếp.
+    text.textContent = `Lần chạy trước: ${record.text || `đã xử lý ${record.total} câu.`}`;
+    resumeBtn.hidden = true;
+  } else if (Number(record.nextIndex) > 1) {
+    text.textContent = `Phiên trước dừng ở câu ${record.nextIndex}/${record.total}. Bấm "Tiếp tục" để chạy tiếp từ câu ${record.nextIndex}, hoặc "Bỏ qua" để bắt đầu lại từ đầu.`;
+    resumeBtn.hidden = false;
+  } else {
+    return hide();
+  }
+  banner.className = 'resume-banner show';
+}
+
 async function updateBotStatus() {
   state.tab = await currentOnluyenTab();
   if (!state.tab) {
     $('statusDot').className = 'dot bad';
     $('statusText').textContent = 'Tab hiện tại không phải app.onluyen.vn';
     renderPromptExportHint(null);
+    $('resumeBanner').className = 'resume-banner';
     return;
   }
 
@@ -243,9 +322,11 @@ async function updateBotStatus() {
       $('progressBox').className = 'progress-box show';
       $('progressBox').textContent = 'Bot đang tự động điền đáp án...';
     }
+    await renderResumeBanner(res.examKey, res.botRunning);
   } catch (err) {
     $('statusDot').className = 'dot warn';
     $('statusText').textContent = 'Chờ tải trang Onluyen (F5)...';
+    $('resumeBanner').className = 'resume-banner';
   }
 }
 
@@ -257,7 +338,7 @@ $('btnCopyResultAnswers').addEventListener('click', async () => {
   try {
     const res = await sendToPage({ action: 'OL_GET_HISTORY_ANSWERS' });
     if (!res?.ok) throw new Error(res?.error || 'Không đọc được đáp án từ trang Kết quả.');
-    await navigator.clipboard.writeText(res.json);
+    await copyText(res.json);
     $('txtDatabase').value = res.json;
     showMessage(`Đã lấy và sao chép ${res.count} đáp án đúng!`, 'success');
   } catch (e) {
@@ -283,7 +364,7 @@ async function runPromptExport(onReady) {
 }
 
 $('btnCopyPrompt').addEventListener('click', () => runPromptExport(async res => {
-  await navigator.clipboard.writeText(res.parts?.[0] || res.prompt);
+  await copyText(res.parts?.[0] || res.prompt);
   const imageCount = res.images?.length || 0;
   const partCount = res.parts?.length || 1;
   const advice = { known: true, needDownload: imageCount > 0 || partCount > 1, imageCount, partCount };
@@ -417,11 +498,39 @@ $('btnStartBot').addEventListener('click', async () => {
     const res = await sendToPage({ action: 'OL_START_BOT', ...(databaseText ? { json: databaseText } : {}) });
     if (!res?.ok) throw new Error(res?.error || 'Không thể khởi chạy bot.');
     if (res.json) $('txtDatabase').value = res.json;
+    $('resumeBanner').className = 'resume-banner';
   } catch (e) {
     showProgressError(e);
   } finally {
     setBusy(false);
   }
+});
+
+$('btnResumeBot').addEventListener('click', async () => {
+  setBusy(true);
+  try {
+    await updateBotStatus();
+    $('progressBox').className = 'progress-box show warn';
+    $('progressBox').textContent = '🚀 Đang tiếp tục phiên chạy trước...';
+    const res = await sendToPage({ action: 'OL_RESUME_BOT' });
+    if (!res?.ok) throw new Error(res?.error || 'Không thể tiếp tục phiên chạy trước.');
+    if (res.json) $('txtDatabase').value = res.json;
+    $('resumeBanner').className = 'resume-banner';
+    $('progressBox').className = 'progress-box show';
+    $('progressBox').textContent = `▶️ Tiếp tục từ câu ${res.resumedFrom || 1}...`;
+  } catch (e) {
+    showProgressError(e);
+  } finally {
+    setBusy(false);
+  }
+});
+
+$('btnDismissResume').addEventListener('click', async () => {
+  try {
+    const examKey = state.status?.examKey;
+    if (examKey) await chrome.storage.local.remove(botRunKey(examKey));
+  } catch (_error) { /* bỏ qua */ }
+  $('resumeBanner').className = 'resume-banner';
 });
 
 $('btnStopBot').addEventListener('click', async () => {
@@ -595,10 +704,24 @@ function pageToMarkdown(page) {
 }
 
 async function download(filename, content, mime, extra = {}) {
-  const response = await chrome.runtime.sendMessage({
-    action: 'OL_DOWNLOAD', filename, content, mime, ...extra
-  });
-  if (!response?.ok) throw new Error(response?.error || 'Không thể tạo file tải xuống.');
+  try {
+    const response = await chrome.runtime.sendMessage({
+      action: 'OL_DOWNLOAD', filename, content, mime, saveAs: false, ...extra
+    });
+    if (response?.ok) return;
+  } catch (_error) {
+    // Orion iOS / thiếu downloads API: rơi xuống Blob bên dưới.
+  }
+  const name = String(filename).split('/').pop() || 'onluyen.txt';
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 async function loadNote() {
@@ -646,7 +769,7 @@ $('copyTutor').addEventListener('click', async () => {
   try {
     const res = await sendToPage({ action: 'OL_TUTOR_PROMPT' });
     if (!res?.ok) throw new Error('Không tạo được prompt gợi ý.');
-    await navigator.clipboard.writeText(res.prompt);
+    await copyText(res.prompt);
     showMessage('Đã sao chép prompt gợi ý Socratic.', 'success');
   } catch (e) {
     showMessage(e.message, 'error');
@@ -681,7 +804,7 @@ $('openFeedback').addEventListener('click', () => {
 
 $('copyDiscord').addEventListener('click', async () => {
   try {
-    await navigator.clipboard.writeText('lam017367');
+    await copyText('lam017367');
     showMessage('Đã sao chép Discord: lam017367.', 'success');
   } catch (e) { showMessage(e.message, 'error'); }
 });
@@ -705,7 +828,7 @@ $('copyFeedback').addEventListener('click', async () => {
       '',
       'Không đính kèm API key, mật khẩu hoặc dữ liệu tài khoản.'
     ].join('\n');
-    await navigator.clipboard.writeText(template);
+    await copyText(template);
     showMessage('Đã sao chép mẫu. Điền nội dung rồi gửi qua kênh bạn chọn.', 'success');
   } catch (e) { showMessage(e.message, 'error'); }
 });

@@ -6,7 +6,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-16a34a?style=flat-square)
 ![Zero Build](https://img.shields.io/badge/Runtime-Zero--Build%20JS-a855f7?style=flat-square)
 
-[Tính năng](#-tính-năng) • [Cài đặt](#-cài-đặt-extension) • [Sử dụng](#-hướng-dẫn-sử-dụng) • [CLI](#-cli-tùy-chọn) • [Kiến trúc & Test](#-kiến-trúc--kiểm-thử) • [Bảo mật](#-dữ-liệu--quyền-truy-cập) • [Báo lỗi](#-báo-lỗi)
+[Tính năng](#-tính-năng) • [Cài đặt](#-cài-đặt-extension) • [Orion iOS](#-orion-browser-ios--ipados) • [Sử dụng](#-hướng-dẫn-sử-dụng) • [CLI](#-cli-tùy-chọn) • [Kiến trúc & Test](#-kiến-trúc--kiểm-thử) • [Bảo mật](#-dữ-liệu--quyền-truy-cập) • [Báo lỗi](#-báo-lỗi)
 
 ---
 
@@ -30,6 +30,21 @@ Extension chạy trực tiếp không cần cài Node.js hay bước build:
 4. Mở bài kiểm tra/luyện tập trên `app.onluyen.vn`, tải lại trang (`F5`) và mở biểu tượng **OnluyenKit**.
 
 > Khi kéo bản cập nhật mới từ repo, bấm **Reload** extension rồi `F5` lại trang Onluyen.
+
+---
+
+## 📱 Orion Browser (iOS / iPadOS)
+
+Orion trên iOS 17+ chạy được extension Chrome/Firefox ở mức beta. OnluyenKit hỗ trợ **sideload thủ công** (chưa có trên App Store):
+
+1. Trên máy tính, nén thư mục gốc repo (chứa [`manifest.json`](manifest.json)) thành file `.zip`, rồi chuyển sang iPhone/iPad (AirDrop, iCloud Drive, Files…).
+2. Cài **Orion ≥ 1.5.7** từ App Store, mở **Settings → Extensions**, bấm dấu `+` và chọn file `.zip` vừa nén.
+3. **Mở sẵn tab `app.onluyen.vn` trước** khi bật extension (Orion 1.5.7 không tự tiêm content script vào tab đã mở sẵn), hoặc bật extension rồi tải lại tab.
+4. Lần đầu bấm biểu tượng OnluyenKit, Orion hỏi quyền truy cập từng site → chọn **Allow** cho `app.onluyen.vn`.
+
+**Đã hỗ trợ cho màn hình cảm ứng:** popup full-width với nút cao ≥ 44pt; tự tiêm lại content script khi mất kết nối (Orion không gửi được message tới tab đang mở); tiêm `inject.js` qua `chrome.scripting` khi CSP chặn `<script src>` (lỗi Orion 1.5.7); sao chép clipboard qua `execCommand` dự phòng khi WebKit mất user activation; tải file qua Blob khi `chrome.downloads` không chạy; lưu tiến trình bot vào `chrome.storage.local` và hiện banner **Tiếp tục** trong popup sau khi iOS thu hồi bộ nhớ / Orion bị đẩy xuống background.
+
+**Giới hạn đã biết trên iOS:** chưa được kiểm chứng thực địa (SHORT input, clipboard, download, bot chạy dài khi app bị suspend); CLI Puppeteer và `npm test` chỉ chạy trên desktop, không chạy trong Orion iOS. Nếu iOS thu hồi extension giữa phiên, mở lại popup và bấm **Tiếp tục** để chạy tiếp từ câu đang dở.
 
 ---
 

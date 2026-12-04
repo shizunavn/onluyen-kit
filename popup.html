@@ -119,10 +119,49 @@
     .export-hint.ok { border-color: #1b6338; background: #0d3820; color: #bbf7d0; }
     .export-hint.warn { border-color: #92400e; background: #2d1b06; color: #fde68a; }
 
+    .resume-banner {
+      display: none; margin-top: 8px; padding: 8px; border-radius: 8px;
+      border: 1px solid #6b5719; background: #322a15; color: #ffe08a; font-size: 11px;
+    }
+    .resume-banner.show { display: grid; gap: 6px; }
+    .resume-banner .btn-row { gap: 6px; }
+    .resume-banner button { min-height: 32px; }
+
     .history { display: grid; gap: 6px; max-height: 110px; overflow: auto; }
     .history-item { padding: 6px 8px; border-radius: 6px; background: #081628; color: var(--muted); font-size: 10px; }
     .history-item b { display: block; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
     footer { padding: 0 14px 10px; color: #6f87a4; text-align: center; font-size: 9px; }
+
+    /* iPhone / iPad: popup full-width, chữ và nút đủ lớn để chạm */
+    @media (pointer: coarse) {
+      body { width: 100%; min-height: auto; }
+    }
+
+    @media (max-width: 500px), (pointer: coarse) {
+      body { font-size: 15px; }
+      header { padding: 12px 14px 10px; }
+      h1 { font-size: 16px; }
+      .subtitle { font-size: 12px; }
+      .status { font-size: 13px; }
+      .tabs { position: sticky; top: 0; z-index: 5; }
+      .tab-btn { font-size: 13px; padding: 12px 4px; min-height: 44px; }
+      main { padding: 10px; gap: 12px; }
+      .card { padding: 12px; }
+      .card-title { font-size: 12px; }
+      .card p, .export-hint, .progress-box, .resume-banner, .message { font-size: 13px; }
+      .pill { font-size: 12px; padding: 3px 8px; }
+      button { min-height: 44px; font-size: 14px; padding: 0 12px; }
+      .btn-run { font-size: 15px; }
+      .resume-banner button { min-height: 44px; }
+      footer button { min-height: 32px; }
+      .grid { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+      .btn-row { flex-wrap: wrap; }
+      .btn-row button { flex: 1 1 110px; min-width: 0; }
+      textarea { min-height: 88px; font-size: 16px; }
+      .key-item { font-size: 12px; padding: 8px; }
+      .key-del { padding: 0 10px; font-size: 16px; }
+      footer { font-size: 12px; }
+    }
   </style>
 </head>
 <body>
@@ -202,6 +241,13 @@
           <button id="btnDebugLog" style="width: 90px;">🐞 Debug</button>
         </div>
         <div id="progressBox" class="progress-box" style="margin-top: 8px;"></div>
+        <div id="resumeBanner" class="resume-banner">
+          <div id="resumeText"></div>
+          <div class="btn-row">
+            <button id="btnResumeBot" class="btn-primary">▶️ Tiếp tục</button>
+            <button id="btnDismissResume">Bỏ qua</button>
+          </div>
+        </div>
         <div class="grid" style="margin-top: 8px;">
           <button id="btnValidateDb">Kiểm tra toàn bộ đề</button>
           <button id="btnMatchReport">Xuất báo cáo lỗi</button>

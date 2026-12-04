@@ -74,8 +74,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     chrome.downloads.download({
       url,
       filename: message.filename || 'onluyen-export.txt',
-      conflictAction: message.saveAs === false ? 'uniquify' : undefined,
-      saveAs: message.saveAs !== undefined ? Boolean(message.saveAs) : true
+      conflictAction: 'uniquify',
+      saveAs: message.saveAs === true
     }).then(id => sendResponse({ ok: true, id }))
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
@@ -93,6 +93,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       conflictAction: 'uniquify',
       saveAs: false
     }).then(id => sendResponse({ ok: true, id }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (message?.action === 'OL_INJECT_HOOK') {
+    // Orion iOS 1.5.7 chặn <script src> do CSP -> tiêm inject.js vào MAIN world từ background.
+    if (!Number.isInteger(tabId) || !chrome.scripting?.executeScript) {
+      sendResponse({ ok: false, error: 'Không có quyền scripting cho tab này.' });
+      return false;
+    }
+    chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', files: ['inject.js'] })
+      .then(() => sendResponse({ ok: true }))
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }

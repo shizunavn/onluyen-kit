@@ -18,13 +18,24 @@
   const debugLogger = domUtils.createDebugLogger();
 
   function injectHookScript() {
+    const injectFromBackground = () => {
+      chrome.runtime.sendMessage({ action: 'OL_INJECT_HOOK' }).catch(() => {
+        console.warn('⚠️ [OnluyenBot] Không thể tiêm inject.js qua background.');
+      });
+    };
     try {
       const script = document.createElement('script');
       script.src = chrome.runtime.getURL('inject.js');
-      (document.head || document.documentElement).appendChild(script);
       script.onload = () => script.remove();
+      script.onerror = () => {
+        script.remove();
+        // Orion iOS 1.5.7 chặn <script src> do CSP: nhờ background tiêm vào MAIN world.
+        injectFromBackground();
+      };
+      (document.head || document.documentElement).appendChild(script);
     } catch (e) {
       console.warn('⚠️ [OnluyenBot] Không thể tiêm inject.js:', e);
+      injectFromBackground();
     }
   }
   injectHookScript();
@@ -936,6 +947,41 @@
     return `Hoàn tất! Đã điền ${completed}/${total} câu. Bỏ qua/lỗi ${missed.length} câu cần tự chọn: ${missed.join(', ')}.`;
   }
 
+  const botRunStorageKey = () => activeExamKey ? `onluyen_bot_run:${activeExamKey}` : null;
+
+  function saveBotRun(record) {
+    const key = botRunStorageKey();
+    if (!key) return;
+    try {
+      const pending = chrome.storage.local.set({ [key]: { ...record, examKey: activeExamKey, updatedAt: Date.now() } });
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch (_error) { /* storage không khả dụng: bỏ qua, bot vẫn chạy */ }
+  }
+
+  function clearBotRun() {
+    const key = botRunStorageKey();
+    if (!key) return;
+    try {
+      const pending = chrome.storage.local.remove([key]);
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch (_error) { /* bỏ qua */ }
+  }
+
+  function readBotRun() {
+    const key = botRunStorageKey();
+    return new Promise(resolve => {
+      if (!key) return resolve(null);
+      try {
+        chrome.storage.local.get([key], saved => {
+          const record = saved?.[key];
+          resolve(record && record.examKey === activeExamKey ? record : null);
+        });
+      } catch (_error) {
+        resolve(null);
+      }
+    });
+  }
+
   async function runAutoBot(options = {}) {
     const strict = Boolean(options.strict || databaseValidation?.strict);
     const botRevision = examRevision;
@@ -983,13 +1029,34 @@
     let stopped = false;
     const skippedQuestions = [...(databaseValidation?.skipped || [])];
     const failedQuestions = [];
+    const resume = options.resume && typeof options.resume === 'object' ? options.resume : null;
+    if (resume) {
+      completed = Math.max(0, Number(resume.completed) || 0);
+      for (const item of resume.skipped || []) {
+        if (!skippedQuestions.some(entry => entry.number === item.number)) skippedQuestions.push(item);
+      }
+      failedQuestions.push(...(resume.failed || []));
+    } else {
+      clearBotRun();
+    }
+    const startAt = Math.min(Math.max(1, Number(resume?.nextIndex) || 1), Math.max(total, 1));
+    const persistBotRun = nextIndex => saveBotRun({
+      nextIndex,
+      total,
+      completed,
+      skipped: skippedQuestions,
+      failed: failedQuestions,
+      done: false,
+      text: ''
+    });
 
     try {
-      for (let i = 1; i <= total; i++) {
+      for (let i = startAt; i <= total; i++) {
         if (!isActive()) {
           stopped = true;
           break;
         }
+        persistBotRun(i);
         chrome.runtime.sendMessage({
           action: 'BOT_PROGRESS',
           current: i,
@@ -1024,6 +1091,7 @@
             break;
           }
           completed++;
+          persistBotRun(i + 1);
           if (stepRes?.finished) break;
           await domUtils.sleep(100);
         } catch (err) {
@@ -1041,13 +1109,23 @@
     }
 
     if (stopped || botRevision !== examRevision) return;
+    const doneText = buildCompletionText(completed, total, skippedQuestions, failedQuestions);
+    saveBotRun({
+      nextIndex: total + 1,
+      total,
+      completed,
+      skipped: skippedQuestions,
+      failed: failedQuestions,
+      done: true,
+      text: doneText
+    });
     chrome.runtime.sendMessage({
       action: 'BOT_DONE',
       completed,
       total,
       skipped: skippedQuestions,
       failed: failedQuestions,
-      text: buildCompletionText(completed, total, skippedQuestions, failedQuestions)
+      text: doneText
     }).catch(() => {});
   }
 
@@ -1188,13 +1266,14 @@
       return false;
     }
 
-    if (message?.action === 'OL_START_BOT') {
+    if (message?.action === 'OL_START_BOT' || message?.action === 'OL_RESUME_BOT') {
       if (examCollection) {
         sendResponse({ ok: false, error: 'Đang đọc đề từ giao diện. Hãy chờ tạo prompt xong rồi chạy bot.' });
         return false;
       }
       const botRevision = examRevision;
       const strict = Boolean(message.strict);
+      const resuming = message.action === 'OL_RESUME_BOT';
       const failed = err => {
         const report = err.report?.issues?.map(issue =>
           `${issue.number ? `câu ${issue.number}` : 'đề'}${issue.label ? ` ý ${issue.label}` : ''}${issue.id ? ` #${issue.id}` : ''}: ${issue.reason}`)
@@ -1204,21 +1283,26 @@
           chrome.runtime.sendMessage({ action: 'BOT_ERROR', error: err.message, report: err.report }).catch(() => {});
         }
       };
-      validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), true, false, { strict })
-        .then(result => {
-          if (!result.count) throw new Error('Database đáp án đang trống.');
-          if (botRevision !== examRevision) throw new Error('Đã chuyển bài trong khi kiểm tra.');
-          runAutoBot({ strict }).catch(failed);
-          sendResponse({
-            ok: true,
-            partial: result.partial,
-            count: result.count,
-            totalQuestions: result.totalQuestions,
-            skipped: result.skipped,
-            report: result.report,
-            json: result.json,
-            reused: !!result.reused
-          });
+      (resuming ? readBotRun() : Promise.resolve(null))
+        .then(resume => {
+          if (resuming && !resume) throw new Error('Không tìm thấy phiên chạy trước của đề này để tiếp tục.');
+          return validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), true, false, { strict })
+            .then(result => {
+              if (!result.count) throw new Error('Database đáp án đang trống.');
+              if (botRevision !== examRevision) throw new Error('Đã chuyển bài trong khi kiểm tra.');
+              runAutoBot({ strict, resume }).catch(failed);
+              sendResponse({
+                ok: true,
+                resumedFrom: resume?.nextIndex || 1,
+                partial: result.partial,
+                count: result.count,
+                totalQuestions: result.totalQuestions,
+                skipped: result.skipped,
+                report: result.report,
+                json: result.json,
+                reused: !!result.reused
+              });
+            });
         })
         .catch(err => {
           failed(err);

@@ -26,6 +26,12 @@ for (const id of new Set(referencedIds)) {
   assert.match(html, new RegExp(`id=["']${id}["']`), `popup.html thiếu #${id}`);
 }
 
+const touchStart = html.indexOf('@media (max-width: 500px), (pointer: coarse)');
+const touchCss = touchStart >= 0 ? html.slice(touchStart, html.indexOf('</style>', touchStart)) : '';
+const resumeTouchRule = /\.resume-banner button[^{]*\{([^}]*)\}/.exec(touchCss);
+assert.ok(resumeTouchRule, 'Popup phải khai báo kích thước nút resume cho màn hình cảm ứng');
+assert.match(resumeTouchRule[1], /min-height:\s*44px/, 'Nút resume banner phải cao tối thiểu 44px (chuẩn chạm iOS)');
+
 const startHandlerStart = popup.indexOf("$('btnStartBot').addEventListener");
 const startHandlerEnd = popup.indexOf("$('btnStopBot').addEventListener", startHandlerStart);
 const startHandler = popup.slice(startHandlerStart, startHandlerEnd);
