@@ -16,10 +16,11 @@
   }
 
   const debugLogger = domUtils.createDebugLogger();
+  const runtimeSendMessage = domUtils.runtimeSendMessage;
 
   function injectHookScript() {
     const injectFromBackground = () => {
-      chrome.runtime.sendMessage({ action: 'OL_INJECT_HOOK' }).catch(() => {
+      runtimeSendMessage({ action: 'OL_INJECT_HOOK' }).catch(() => {
         console.warn('⚠️ [OnluyenBot] Không thể tiêm inject.js qua background.');
       });
     };
@@ -171,7 +172,7 @@
       window.__ONLUYEN_RAW_DATA_SCORE__ = nextScore;
       console.log(`📦 [OnluyenBot] Đã đồng bộ ${apiQuestionCount()} câu từ ${nextPayload.questions?.length || 0} mục API (độ đầy đủ ${nextScore}).`);
       refreshExamSnapshot(false);
-      chrome.runtime.sendMessage({
+      runtimeSendMessage({
         action: 'OL_BADGE',
         text: `${apiQuestionCount() || 'OK'}`,
         type: 'saved'
@@ -584,7 +585,7 @@
         isCancelled: () => collectionCancelled,
         isRevisionValid,
         checkContext,
-        sendProgress: text => chrome.runtime.sendMessage({ action: 'BOT_PROGRESS', text }).catch(() => {})
+        sendProgress: text => runtimeSendMessage({ action: 'BOT_PROGRESS', text }).catch(() => {})
       });
 
       checkContext();
@@ -1003,10 +1004,10 @@
           isActive,
           assertLiveQuestion,
           debugLogger,
-          sendProgress: (current, total, text) => chrome.runtime.sendMessage({ action: 'BOT_PROGRESS', current, total, text }).catch(() => {})
+          sendProgress: (current, total, text) => runtimeSendMessage({ action: 'BOT_PROGRESS', current, total, text }).catch(() => {})
         });
         if (result.stopped || botRevision !== examRevision) return;
-        chrome.runtime.sendMessage({
+        runtimeSendMessage({
           action: 'BOT_DONE',
           completed: result.completed,
           total: result.total,
@@ -1057,7 +1058,7 @@
           break;
         }
         persistBotRun(i);
-        chrome.runtime.sendMessage({
+        runtimeSendMessage({
           action: 'BOT_PROGRESS',
           current: i,
           total,
@@ -1119,7 +1120,7 @@
       done: true,
       text: doneText
     });
-    chrome.runtime.sendMessage({
+    runtimeSendMessage({
       action: 'BOT_DONE',
       completed,
       total,
@@ -1280,7 +1281,7 @@
           .join(' / ') || 'không có chi tiết';
         debugLogger.log(`LỖI: ${err.message} › ${report}`);
         if (botRevision === examRevision) {
-          chrome.runtime.sendMessage({ action: 'BOT_ERROR', error: err.message, report: err.report }).catch(() => {});
+          runtimeSendMessage({ action: 'BOT_ERROR', error: err.message, report: err.report }).catch(() => {});
         }
       };
       (resuming ? readBotRun() : Promise.resolve(null))
@@ -1356,7 +1357,7 @@
     if (location.href === lastUrl) return;
     lastUrl = location.href;
     syncExamContext();
-    chrome.runtime.sendMessage({ action: 'OL_BADGE', text: 'ON', type: 'ready', clearAfter: 2500 }).catch(() => {});
+    runtimeSendMessage({ action: 'OL_BADGE', text: 'ON', type: 'ready', clearAfter: 2500 }).catch(() => {});
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 })();

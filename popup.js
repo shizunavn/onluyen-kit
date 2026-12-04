@@ -204,6 +204,15 @@ async function currentOnluyenTab() {
   return candidates[0];
 }
 
+function runtimeSendMessage(message) {
+  try {
+    const pending = chrome.runtime.sendMessage(message);
+    return pending && typeof pending.then === 'function' ? pending : Promise.resolve(pending);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 async function reinjectContentScripts(tabId) {
   const files = chrome.runtime.getManifest()?.content_scripts?.[0]?.js || [];
   if (!files.length || !chrome.scripting?.executeScript) return false;
@@ -394,7 +403,7 @@ $('btnDownloadPrompt').addEventListener('click', () => runPromptExport(async res
     await download(filename, parts[i], 'text/plain;charset=utf-8', { saveAs: false });
   }
   const imageResults = await Promise.allSettled((res.images || []).map(image =>
-    chrome.runtime.sendMessage({
+    runtimeSendMessage({
       action: 'OL_DOWNLOAD_IMAGE',
       url: image.src,
       filename: image.filename
@@ -705,7 +714,7 @@ function pageToMarkdown(page) {
 
 async function download(filename, content, mime, extra = {}) {
   try {
-    const response = await chrome.runtime.sendMessage({
+    const response = await runtimeSendMessage({
       action: 'OL_DOWNLOAD', filename, content, mime, saveAs: false, ...extra
     });
     if (response?.ok) return;

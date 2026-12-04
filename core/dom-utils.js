@@ -297,6 +297,15 @@
     return cleanText(value).normalize('NFKC').replace(/\s+/g, '');
   }
 
+  function runtimeSendMessage(message) {
+    try {
+      const pending = chrome.runtime.sendMessage(message);
+      return pending && typeof pending.then === 'function' ? pending : Promise.resolve(pending);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
   return {
     cleanText,
     isVisible,
@@ -317,6 +326,7 @@
     bytesToBase64,
     normalizeSubQuestionKey,
     truthValue,
-    normalizeShortAnswer
+    normalizeShortAnswer,
+    runtimeSendMessage
   };
 });
