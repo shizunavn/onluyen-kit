@@ -100,6 +100,11 @@ function skippedSummary(skipped) {
   return ` Bỏ qua ${skipped.length} câu (${nums}).`;
 }
 
+function openAdvancedTools() {
+  const details = $('advancedTools');
+  if (details) details.open = true;
+}
+
 function showProgressError(error) {
   const text = error?.message || String(error);
   $('progressBox').className = 'progress-box show';
@@ -122,19 +127,19 @@ function renderPromptExportHint(advice) {
   if (!hint || !downloadBtn) return;
   if (!advice?.known) {
     hint.className = 'export-hint';
-    hint.textContent = 'ℹ️ Bấm Copy Prompt — hệ thống sẽ kiểm tra và báo rõ có cần Tải file (nếu có ảnh hoặc nhiều phần) hay không.';
+    hint.textContent = 'ℹ️ Bấm Copy prompt — hệ thống sẽ báo rõ nếu đề có ảnh hoặc cần Tải file.';
     downloadBtn.classList.remove('btn-accent');
     return;
   }
   if (!advice.needDownload) {
     hint.className = 'export-hint ok';
-    hint.textContent = '✅ Không cần tải file: Đề không có ảnh và gọn trong 1 phần — chỉ cần bấm Copy Prompt dán cho AI.';
+    hint.textContent = '✅ Không cần tải file: Đề không ảnh và gọn 1 phần — chỉ cần Copy prompt.';
     downloadBtn.classList.remove('btn-accent');
     return;
   }
   const reasons = exportAdviceReasons(advice).join(' và ') || 'đề có ảnh hoặc quá dài';
   hint.className = 'export-hint warn';
-  hint.textContent = `⚠️ Cần bấm "Tải file": Đề ${reasons}. Copy Prompt không mang theo file ảnh hoặc phần còn lại.`;
+  hint.textContent = `⚠️ Cần bấm "Tải file": Đề ${reasons}. Copy prompt không kèm file ảnh hoặc phần còn lại.`;
   downloadBtn.classList.add('btn-accent');
 }
 
@@ -470,10 +475,11 @@ $('btnSaveDb').addEventListener('click', async () => {
       const nums = res.skipped.map(item => `Câu ${item.number}`).join(', ');
       const hasExpiredSnapshot = res.skipped.some(item => item.code === 'SNAPSHOT_EXPIRED');
       const hint = hasExpiredSnapshot
-        ? ' (Snapshot đã hết hạn do tải lại trang/extension — hãy bấm "Copy Prompt" hoặc "Tải file" lại để lấy snapshot_id mới.)'
+        ? ' (Snapshot đã hết hạn do tải lại trang/extension — hãy bấm "Copy prompt" hoặc "Tải file" lại để lấy snapshot_id mới.)'
         : '';
       $('progressBox').className = 'progress-box show warn';
-      $('progressBox').textContent = `⚠️ Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu: ${nums}).${hint} Bấm "Bắt đầu Tự Điền" để làm các câu hợp lệ hoặc "Xuất báo cáo lỗi" để xem chi tiết.`;
+      $('progressBox').textContent = `⚠️ Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu: ${nums}).${hint} Bấm "Bắt đầu tự điền" để làm các câu hợp lệ hoặc "Tải báo cáo lỗi" bên dưới để xem chi tiết.`;
+      openAdvancedTools();
       showMessage(`Đã nạp ${res.count}/${res.totalQuestions} câu (bỏ qua ${res.skipped.length} câu).`, 'info');
     } else {
       $('progressBox').className = 'progress-box show';
@@ -513,10 +519,10 @@ $('btnAiSolve').addEventListener('click', async () => {
     $('progressBox').className = `progress-box show${res.partial ? ' warn' : ''}`;
     $('progressBox').textContent = `✅ AI đã giải xong! Đã nạp ${res.dbCount}${res.totalQuestions ? `/${res.totalQuestions}` : ''} câu${res.imageCount ? ` cùng ${res.imageCount} ảnh` : ''} bằng model ${res.model} (${res.isPaid ? 'Paid Key' : 'Free Key'}).${skippedSummary(res.skipped)}`;
     showMessage(`Hoàn tất! AI giải được ${res.dbCount} câu hỏi.`, 'success');
+    if (res.partial) openAdvancedTools();
     updateBotStatus();
   } catch (e) {
-    $('progressBox').textContent = `❌ Lỗi: ${e.message}`;
-    showMessage(e.message, 'error');
+    showProgressError(e);
   } finally {
     setBusy(false);
   }
@@ -623,6 +629,7 @@ chrome.runtime.onMessage.addListener((message) => {
     const hasMissed = (message.skipped?.length || 0) + (message.failed?.length || 0) > 0;
     $('progressBox').className = `progress-box show${hasMissed ? ' warn' : ''}`;
     $('progressBox').textContent = `${hasMissed ? '⚠️' : '🎉'} ${message.text || 'Hoàn tất!'}`;
+    if (hasMissed) openAdvancedTools();
     showMessage(message.text || 'Đã hoàn tất tự điền bài!', hasMissed ? 'info' : 'success');
   }
   if (message?.action === 'BOT_ERROR') {

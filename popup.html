@@ -3,138 +3,209 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Onluyen Study Helper - PRO Bot</title>
+  <title>OnluyenKit — Trợ lý làm bài</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #07111f;
-      --surface: #0d1b2e;
-      --surface-2: #12243d;
-      --line: #203d63;
-      --text: #eef6ff;
-      --muted: #9bb0ca;
-      --blue: #2f80ed;
-      --yellow: #ffc329;
-      --green: #22c55e;
-      --red: #ef4444;
-      --purple: #a855f7;
+      --bg: #0a1220;
+      --surface: #111c2d;
+      --surface-2: #16243a;
+      --surface-3: #1b2b45;
+      --line: #22334c;
+      --line-soft: #1a2740;
+      --text: #e8f0fb;
+      --muted: #93a6c0;
+      --accent: #4c8dff;
+      --accent-deep: #2563eb;
+      --green: #2fbf71;
+      --amber: #f0b429;
+      --red: #e5484d;
+      --purple: #a78bfa;
+      --radius: 12px;
     }
     * { box-sizing: border-box; }
     html { margin: 0; padding: 0; }
     body {
+      display: flex;
+      flex-direction: column;
       width: 420px;
-      min-height: 580px;
+      min-height: 560px;
       margin: 0 auto;
       overflow-x: hidden;
-      background: radial-gradient(circle at 100% 0, #183965 0, var(--bg) 42%);
+      background: radial-gradient(circle at 100% 0, #16304f 0, var(--bg) 46%);
       color: var(--text);
-      font: 13px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      font: 13px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     }
-    header { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+
+    /* ---------- HEADER ---------- */
+    header { padding: 14px 16px 11px; border-bottom: 1px solid var(--line); }
     .brand { display: flex; align-items: center; gap: 10px; }
-    .owl {
-      display: grid; place-items: center; width: 34px; height: 34px;
-      border-radius: 10px; background: linear-gradient(135deg, var(--blue), #2152a5);
-      box-shadow: 0 4px 16px #0b66d766; font-size: 19px;
+    .logo {
+      display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 auto;
+      border-radius: 10px; background: linear-gradient(135deg, #3f83f8, #1d4ea8);
+      color: #fff; font-size: 12px; font-weight: 800; letter-spacing: .5px;
+      box-shadow: 0 6px 16px -8px #2563eb;
     }
+    .brand-text { min-width: 0; }
     h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: .1px; }
-    .subtitle { margin-top: 1px; color: var(--yellow); font-size: 10px; font-weight: 700; }
-    .status { display: flex; gap: 8px; align-items: center; margin-top: 8px; color: var(--muted); font-size: 11px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
-    .dot.ok { background: var(--green); box-shadow: 0 0 9px #22c55e99; }
-    .dot.bad { background: var(--red); }
-    .dot.warn { background: var(--yellow); }
-
-    /* TABS */
-    .tabs {
-      display: flex; background: var(--surface); border-bottom: 1px solid var(--line);
+    .brand-text p { margin: 0; color: var(--muted); font-size: 11px; }
+    .status {
+      display: flex; align-items: center; gap: 7px; margin-top: 9px;
+      color: var(--muted); font-size: 11px;
     }
+    .dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: #64748b; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 0 3px #22c55e26; }
+    .dot.bad { background: var(--red); box-shadow: 0 0 0 3px #ef444426; }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 0 3px #f0b42926; }
+
+    /* ---------- TABS ---------- */
+    .tabs { display: flex; gap: 4px; padding: 8px 12px 0; background: var(--surface); border-bottom: 1px solid var(--line); }
     .tab-btn {
-      flex: 1 1 auto; min-width: 0; padding: 9px 4px; border-radius: 0; min-height: 36px;
-      font-size: 11px; font-weight: 700; line-height: 1.25; text-align: center;
-      color: var(--muted); background: none; border: none; border-bottom: 2px solid transparent;
-      cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex: 1 1 0; min-width: 0; min-height: 34px; padding: 7px 6px; border: 0; border-radius: 8px 8px 0 0;
+      background: none; color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      border-bottom: 2px solid transparent; cursor: pointer;
     }
-    .tab-btn.active {
-      color: var(--text); border-bottom-color: var(--blue); background: #12243d88;
-    }
+    .tab-btn:hover { color: #cfe0f5; }
+    .tab-btn.active { color: var(--text); background: #16243a80; border-bottom-color: var(--accent); }
 
-    main { display: grid; gap: 10px; padding: 12px; }
+    /* ---------- LAYOUT ---------- */
+    main { flex: 1 0 auto; display: grid; align-content: start; gap: 10px; padding: 12px; }
     .tab-pane { display: none; }
     .tab-pane.active { display: grid; gap: 10px; }
 
-    .card { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #0d1b2ee8; }
-    .card-title { margin-bottom: 6px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .55px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .card p { margin: 0 0 8px; color: var(--muted); font-size: 11px; }
+    .card {
+      padding: 12px; border: 1px solid var(--line); border-radius: var(--radius);
+      background: linear-gradient(180deg, #111c2def, #0e1826ef);
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .card-head h2 { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #9db3d0; }
+    .step { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .step-num {
+      display: grid; place-items: center; width: 20px; height: 20px; flex: 0 0 auto;
+      border-radius: 7px; background: #1d3b66; color: #a9c8f5; font-size: 11px; font-weight: 700;
+    }
+    .step h2 { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .2px; color: #d7e6fa; }
+    .hint { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    .hint code, .card p code { color: #b9d2f2; background: #0b1726; border: 1px solid var(--line-soft); border-radius: 4px; padding: 0 3px; font-size: 10px; }
+    .spaced { margin-top: 8px; }
+    .divider {
+      display: flex; align-items: center; gap: 8px; margin: 12px 0 10px;
+      color: #8199b6; font-size: 10px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase;
+    }
+    .divider::before, .divider::after { content: ''; flex: 1 1 auto; height: 1px; background: var(--line-soft); }
 
-    .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-    .pill { padding: 2px 7px; border: 1px solid #2a4e7c; border-radius: 999px; color: #bcd5f4; font-size: 10px; white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-    .pill.green { border-color: #1b6338; color: #4ade80; background: #0d3820; }
-    .pill.purple { border-color: #632a7c; color: #d8b4fe; background: #2f1244; }
+    .meta { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      display: inline-flex; align-items: center; max-width: 100%; padding: 3px 8px;
+      border: 1px solid #2a4e7c; border-radius: 999px; color: #bcd5f4;
+      font-size: 11px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .pill.green { border-color: #1b6338; color: #6ee7a8; background: #0d3820; }
+    .pill.purple { border-color: #4c3a86; color: #cbb8ff; background: #241a44; }
 
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .btn-row { display: flex; gap: 8px; }
+    .btn-row { display: flex; gap: 8px; align-items: stretch; }
+    .btn-row button { flex: 1 1 0; min-width: 0; }
+    .btn-row .btn-stop { flex: 0 0 92px; }
 
+    /* ---------- BUTTONS ---------- */
     button {
-      min-height: 36px; border: 1px solid transparent; border-radius: 8px; cursor: pointer;
-      background: var(--surface-2); color: var(--text); font: inherit; font-size: 11px; font-weight: 700;
-      line-height: 1.25; padding: 6px 10px; transition: filter .15s, background-color .15s, border-color .15s;
+      min-height: 38px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px;
+      background: var(--surface-2); color: var(--text); cursor: pointer;
+      font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.3;
+      transition: background-color .15s, border-color .15s, filter .15s;
     }
-    button:hover { filter: brightness(1.15); }
-    button:disabled { cursor: wait; opacity: .55; }
-    .btn-primary { background: linear-gradient(135deg, var(--blue), #235bb0); color: #fff; }
-    .btn-ai { background: linear-gradient(135deg, #8b5cf6, #6366f1); color: #fff; box-shadow: 0 2px 10px #8b5cf644; }
-    .btn-run { background: linear-gradient(135deg, #16a34a, #15803d); color: #fff; font-size: 12px; }
-    .btn-stop { background: #7f1d1d; border-color: #b91c1c; color: #fca5a5; }
-    .btn-accent { border-color: #6b5719; background: #322a15; color: #ffe08a; }
+    button:hover { background: var(--surface-3); filter: none; }
+    button:active { filter: brightness(.94); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { opacity: .55; cursor: progress; }
+    .btn-primary {
+      background: linear-gradient(135deg, #2b6de0, #1d4ed8);
+      border-color: #2964cf; color: #fff; box-shadow: 0 8px 18px -12px #1d4ed8;
+    }
+    .btn-primary:hover { background: linear-gradient(135deg, #3577ea, #2558e0); }
+    .btn-go {
+      min-height: 44px; font-size: 14px; font-weight: 700; color: #04140b;
+      background: linear-gradient(135deg, #35cc7c, #1c9d59); border-color: #24a862;
+      box-shadow: 0 8px 18px -12px #22c55e;
+    }
+    .btn-go:hover { background: linear-gradient(135deg, #45d98a, #22a862); }
+    .btn-stop { background: #2a1620; border-color: #7f2d3a; color: #ffb4bd; }
+    .btn-stop:hover { background: #361a26; }
+    .btn-accent { background: #3a2a0d; border-color: #a9761f; color: #ffd479; }
+    .btn-accent:hover { background: #46320f; }
+    .btn-block { width: 100%; }
 
     textarea {
-      width: 100%; min-height: 70px; resize: vertical; padding: 8px;
-      border: 1px solid var(--line); border-radius: 8px; outline: none;
-      background: #071424; color: var(--text); font: inherit; font-size: 11px;
+      width: 100%; padding: 8px 9px; border: 1px solid var(--line); border-radius: 9px; outline: none;
+      background: #081324; color: var(--text); font: inherit; font-size: 11.5px;
+      min-height: 62px; resize: vertical;
     }
-    textarea:focus { border-color: var(--blue); }
+    textarea::placeholder { color: #6d829e; }
+    textarea:focus { border-color: var(--accent); }
+    .field-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; }
 
-    .key-list { display: grid; gap: 5px; max-height: 100px; overflow: auto; margin-top: 6px; }
+    .key-list { display: grid; gap: 5px; max-height: 104px; overflow: auto; margin-top: 8px; }
     .key-item {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 4px 8px; border-radius: 6px; background: #071424; font-size: 10px; border: 1px solid #1a3354;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 9px; border: 1px solid var(--line-soft); border-radius: 7px;
+      background: #081324; font-size: 10.5px;
     }
-    .key-del { color: var(--red); cursor: pointer; padding: 0 4px; font-weight: bold; }
+    .key-del { color: var(--red); font-weight: 700; cursor: pointer; padding: 0 4px; }
 
-    .message { display: none; padding: 8px 10px; border-radius: 8px; color: #bfe8ff; background: #103454; font-size: 11px; }
+    .message { display: none; padding: 9px 11px; border-radius: 9px; color: #bfe8ff; background: #103454; font-size: 11.5px; }
     .message.show { display: block; }
     .message.error { color: #fecaca; background: #451a1a; }
     .message.success { color: #bbf7d0; background: #14532d; }
 
     .progress-box {
-      padding: 8px; border-radius: 8px; background: #071424; border: 1px solid var(--line);
-      font-size: 11px; color: #93c5fd; display: none;
+      display: none; margin: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px;
+      background: #081324; color: #9ecbff; font-size: 11.5px; line-height: 1.45;
     }
     .progress-box.show { display: block; }
     .progress-box.warn { color: #fde68a; border-color: #92400e; background: #2d1b06; }
 
     .export-hint {
-      margin-bottom: 8px; padding: 7px 9px; border-radius: 8px;
-      border: 1px solid var(--line); background: #081628; color: var(--muted);
-      font-size: 11px; line-height: 1.4;
+      margin-bottom: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px;
+      background: #081628; color: var(--muted); font-size: 11px; line-height: 1.4;
     }
     .export-hint.ok { border-color: #1b6338; background: #0d3820; color: #bbf7d0; }
     .export-hint.warn { border-color: #92400e; background: #2d1b06; color: #fde68a; }
 
     .resume-banner {
-      display: none; margin-top: 8px; padding: 8px; border-radius: 8px;
-      border: 1px solid #6b5719; background: #322a15; color: #ffe08a; font-size: 11px;
+      display: none; margin: 0; padding: 9px 10px; border: 1px solid #6b5719; border-radius: 9px;
+      background: #322a15; color: #ffe08a; font-size: 11.5px; line-height: 1.45;
     }
-    .resume-banner.show { display: grid; gap: 6px; }
+    .resume-banner.show { display: grid; gap: 8px; }
     .resume-banner .btn-row { gap: 6px; }
-    .resume-banner button { min-height: 32px; }
 
-    .history { display: grid; gap: 6px; max-height: 110px; overflow: auto; }
-    .history-item { padding: 6px 8px; border-radius: 6px; background: #081628; color: var(--muted); font-size: 10px; }
-    .history-item b { display: block; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
-    footer { padding: 0 14px 10px; color: #6f87a4; text-align: center; font-size: 9px; }
-    footer button { min-height: 0; padding: 2px 8px; font-size: 10px; }
+    .advanced { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line-soft); }
+    .advanced summary {
+      display: flex; align-items: center; gap: 6px; color: #9db3d0;
+      font-size: 11px; font-weight: 600; cursor: pointer; list-style: none;
+    }
+    .advanced summary::-webkit-details-marker { display: none; }
+    .advanced summary::before { content: '▸'; font-size: 10px; color: #7e93ae; }
+    .advanced[open] summary { margin-bottom: 8px; color: #cfe0f5; }
+    .advanced[open] summary::before { content: '▾'; }
+
+    .history { display: grid; gap: 6px; max-height: 112px; overflow: auto; }
+    .history-item { padding: 7px 9px; border-radius: 7px; background: #081324; color: var(--muted); font-size: 10.5px; }
+    .history-item b { display: block; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .links { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; color: #6f87a4; font-size: 11px; }
+    .links a { color: #93c5fd; text-decoration: none; }
+    .links a:hover { text-decoration: underline; }
+
+    footer {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 2px 14px 12px; color: #6f87a4; font-size: 10px;
+    }
+    footer button {
+      min-height: 28px; padding: 3px 9px; border-radius: 7px; font-size: 10px; font-weight: 600;
+      background: none; border-color: var(--line-soft); color: #93c5fd;
+    }
 
     /* iPhone / iPad: popup full-width, chữ và nút đủ lớn để chạm */
     @media (pointer: coarse) {
@@ -144,60 +215,61 @@
     @media (max-width: 400px), (pointer: coarse) {
       body { font-size: 15px; }
       header { padding: 12px 14px 10px; }
+      .logo { width: 38px; height: 38px; font-size: 13px; }
       h1 { font-size: 16px; }
-      .subtitle { font-size: 12px; }
-      .status { font-size: 13px; }
+      .brand-text p, .status { font-size: 12.5px; }
       .tabs { position: sticky; top: 0; z-index: 5; }
-      .tab-btn { flex: 1; font-size: 12px; padding: 10px 4px; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }
-      main { padding: 10px; gap: 12px; }
-      .card { padding: 12px; }
-      .card-title { font-size: 12px; }
-      .card p, .export-hint, .progress-box, .resume-banner, .message { font-size: 13px; }
-      .pill { font-size: 12px; padding: 3px 8px; }
-      button { min-height: 44px; font-size: 14px; padding: 8px 12px; }
-      .btn-run { font-size: 15px; }
+      .tab-btn { min-height: 44px; padding: 10px 6px; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+      main { gap: 12px; padding: 10px; }
+      .card { padding: 13px; }
+      .card-head h2, .step h2 { font-size: 13px; }
+      .hint, .export-hint, .progress-box, .resume-banner, .message, .field-label { font-size: 13px; }
+      .pill { padding: 4px 9px; font-size: 12px; }
+      button { min-height: 44px; font-size: 14px; padding: 10px 12px; }
+      .btn-go { min-height: 48px; font-size: 15px; }
       .resume-banner button { min-height: 44px; }
-      footer button { min-height: 32px; }
-      .grid { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+      footer button { min-height: 36px; font-size: 12px; }
+      .grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
       .btn-row { flex-wrap: wrap; }
-      .btn-row button { flex: 1 1 110px; min-width: 0; }
-      textarea { min-height: 88px; font-size: 16px; }
-      .key-item { font-size: 12px; padding: 8px; }
+      .btn-row button { flex: 1 1 120px; }
+      .btn-row .btn-stop { flex: 0 0 100px; }
+      textarea { min-height: 92px; font-size: 16px; }
+      .key-item { font-size: 12px; padding: 8px 10px; }
       .key-del { padding: 0 10px; font-size: 16px; }
-      footer { font-size: 12px; }
+      .advanced summary { min-height: 44px; font-size: 13px; }
+      footer { font-size: 11px; }
     }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div class="owl">🦉</div>
-      <div>
+      <div class="logo" aria-hidden="true">OK</div>
+      <div class="brand-text">
         <h1>OnluyenKit</h1>
-        <div class="subtitle">Tự động hóa học tập & Giải bài AI</div>
+        <p>Trợ lý làm bài &amp; giải đề bằng AI</p>
       </div>
     </div>
     <div class="status">
-      <span id="statusDot" class="dot"></span>
+      <span id="statusDot" class="dot" aria-hidden="true"></span>
       <span id="statusText">Đang kiểm tra kết nối…</span>
     </div>
   </header>
 
-  <nav class="tabs">
-    <button class="tab-btn active" data-tab="tabBot">🤖 Giải & Tự Điền</button>
-    <button class="tab-btn" data-tab="tabKeys">🔑 API Key (Gemini)</button>
-    <button class="tab-btn" data-tab="tabNotes">📝 Ghi Chú & Feedback</button>
+  <nav class="tabs" aria-label="Khu vực">
+    <button class="tab-btn active" data-tab="tabBot" type="button">Làm bài</button>
+    <button class="tab-btn" data-tab="tabKeys" type="button">API Key</button>
+    <button class="tab-btn" data-tab="tabNotes" type="button">Công cụ</button>
   </nav>
 
   <main>
-    <div id="message" class="message"></div>
+    <div id="message" class="message" role="status" aria-live="polite"></div>
 
-    <!-- TAB 1: GIẢI BÀI & TỰ ĐIỀN -->
+    <!-- ============ TAB 1: LÀM BÀI ============ -->
     <div id="tabBot" class="tab-pane active">
-      <!-- Trạng thái đề -->
       <section class="card">
-        <div class="card-title">
-          <span>Thông tin bài làm</span>
+        <div class="card-head">
+          <h2>Trạng thái đề</h2>
           <span id="qCountPill" class="pill green">0 câu</span>
         </div>
         <div class="meta">
@@ -206,125 +278,138 @@
         </div>
       </section>
 
-      <section class="card">
-        <div class="card-title">Đáp án có sẵn trên trang Kết quả</div>
-        <p>Mở trang Kết quả/History đã chấm để lưu cả ID và nội dung đáp án, giúp bot khớp đúng khi Onluyen đảo phương án.</p>
-        <button id="btnCopyResultAnswers" class="btn-accent" style="width: 100%;">📋 Lấy & Sao chép đáp án</button>
-      </section>
-
-      <!-- Chế độ 2: AI Tự giải trực tiếp -->
-      <section class="card">
-        <div class="card-title">Chế độ 2 — AI Tự Giải (1-Click)</div>
-        <p>Gọi trực tiếp Gemini API (Paid ưu tiên <code>gemini-4-neon</code>; Free ưu tiên <code>gemini-4-hydrogen</code>).</p>
-        <button id="btnAiSolve" class="btn-ai" style="width: 100%;">✨ AI Tự Giải Trực Tiếp (Gemini API)</button>
-      </section>
-
-      <!-- Chế độ 1: Prompt cho AI ngoài -->
-      <section class="card">
-        <div class="card-title">Chế độ 1 — Prompt Cho AI Ngoài</div>
-        <p>Copy prompt trực tiếp hoặc tải file prompt (.txt) kèm ảnh về Downloads để gửi cho ChatGPT / Claude / Gemini Web, rồi dán JSON vào đây.</p>
-        <div id="promptExportHint" class="export-hint">ℹ️ Bấm <b>Copy Prompt</b> — nếu đề có ảnh hoặc quá dài, hệ thống sẽ báo cần bấm <b>Tải file</b>.</div>
-        <div class="grid" style="margin-bottom: 8px;">
-          <button id="btnCopyPrompt" class="btn-primary">📋 Copy Prompt</button>
-          <button id="btnDownloadPrompt">📥 Tải file</button>
-        </div>
-        <textarea id="txtDatabase" placeholder='Dán JSON đáp án từ AI vào đây: [{"cau":1,"dap_an":"A"}, ...]'></textarea>
-        <div style="display: flex; gap: 8px; margin-top: 6px;">
-          <button id="btnSaveDb" style="flex: 1;">💾 Nạp Database</button>
-          <button id="btnClearDb" style="width: 70px;">Xóa</button>
-        </div>
-      </section>
-
-      <!-- Động cơ Auto-Selector -->
-      <section class="card">
-        <div class="card-title">Động cơ Tự Chọn Đáp Án</div>
-        <p>Tự động lật từng câu trên Onluyen và click chọn phương án tương ứng.</p>
+      <div id="resumeBanner" class="resume-banner">
+        <div id="resumeText"></div>
         <div class="btn-row">
-          <button id="btnStartBot" class="btn-run" style="flex: 1;">🚀 Bắt đầu Tự Điền</button>
-          <button id="btnStopBot" class="btn-stop" style="width: 90px;">⏹️ Dừng lại</button>
-          <button id="btnDebugLog" style="width: 90px;">🐞 Debug</button>
+          <button id="btnResumeBot" class="btn-primary" type="button">Tiếp tục</button>
+          <button id="btnDismissResume" type="button">Bỏ qua</button>
         </div>
-        <div id="progressBox" class="progress-box" style="margin-top: 8px;"></div>
-        <div id="resumeBanner" class="resume-banner">
-          <div id="resumeText"></div>
-          <div class="btn-row">
-            <button id="btnResumeBot" class="btn-primary">▶️ Tiếp tục</button>
-            <button id="btnDismissResume">Bỏ qua</button>
+      </div>
+
+      <div id="progressBox" class="progress-box" role="status" aria-live="polite"></div>
+
+      <section class="card">
+        <div class="step">
+          <span class="step-num" aria-hidden="true">1</span>
+          <h2>Lấy đáp án</h2>
+        </div>
+        <button id="btnAiSolve" class="btn-primary btn-block" type="button">Giải đề bằng AI</button>
+        <p class="hint">Tự đọc đề, gọi Gemini API rồi nạp đáp án tự động.</p>
+        <button id="btnCopyResultAnswers" class="btn-block spaced" type="button">Lấy đáp án từ trang Kết quả</button>
+        <p class="hint">Dùng khi đề đã chấm — chép kèm nội dung để chống đảo đáp án.</p>
+
+        <div class="divider">hoặc dùng AI ngoài</div>
+        <div id="promptExportHint" class="export-hint">Bấm <b>Copy prompt</b> — nếu có ảnh hoặc dài, hệ thống sẽ nhắc bấm <b>Tải file</b>.</div>
+        <div class="grid">
+          <button id="btnCopyPrompt" type="button">Copy prompt</button>
+          <button id="btnDownloadPrompt" type="button">Tải file</button>
+        </div>
+        <p class="hint">Dán prompt vào AI ngoài, rồi dán JSON kết quả vào bước 2.</p>
+      </section>
+
+      <section class="card">
+        <div class="step">
+          <span class="step-num" aria-hidden="true">2</span>
+          <h2>Nạp đáp án</h2>
+        </div>
+        <label class="field-label" for="txtDatabase">JSON đáp án</label>
+        <textarea id="txtDatabase" placeholder='Dán JSON đáp án từ AI vào đây: [{"cau":1,"dap_an":"A"}, ...]'></textarea>
+        <button id="btnSaveDb" class="btn-block spaced" type="button">Nạp đáp án</button>
+      </section>
+
+      <section class="card">
+        <div class="step">
+          <span class="step-num" aria-hidden="true">3</span>
+          <h2>Tự điền bài</h2>
+        </div>
+        <div class="btn-row">
+          <button id="btnStartBot" class="btn-go" type="button">Bắt đầu tự điền</button>
+          <button id="btnStopBot" class="btn-stop" type="button">Dừng</button>
+        </div>
+        <details id="advancedTools" class="advanced">
+          <summary>Nâng cao &amp; xử lý sự cố</summary>
+          <div class="grid">
+            <button id="btnValidateDb" type="button">Kiểm tra toàn bộ đề</button>
+            <button id="btnMatchReport" type="button">Tải báo cáo lỗi</button>
+            <button id="btnDebugLog" type="button">Tải nhật ký bot</button>
+            <button id="btnClearDb" type="button">Xóa đáp án đã nạp</button>
           </div>
-        </div>
-        <div class="grid" style="margin-top: 8px;">
-          <button id="btnValidateDb">Kiểm tra toàn bộ đề</button>
-          <button id="btnMatchReport">Xuất báo cáo lỗi</button>
-        </div>
+        </details>
       </section>
     </div>
 
-    <!-- TAB 2: CÀI ĐẶT API KEY -->
+    <!-- ============ TAB 2: API KEY ============ -->
     <div id="tabKeys" class="tab-pane">
       <section class="card">
-        <div class="card-title">
-          <span>Paid Keys Pool</span>
+        <div class="card-head">
+          <h2>Paid keys</h2>
           <span class="pill green">gemini-4-neon</span>
         </div>
-        <p>Key trả phí — ưu tiên chạy <code>gemini-4-neon</code>, fallback sang <code>gemini-4-hydrogen</code>.</p>
-        <textarea id="txtPaidKeyInput" placeholder="Dán key AIza... hoặc AQ...., mỗi dòng 1 key"></textarea>
-        <button id="btnAddPaidKey" class="btn-primary" style="width: 100%; margin-top: 6px;">+ Thêm vào Paid Pool</button>
+        <p class="hint">Key trả phí — chạy <code>gemini-4-neon</code>, tự chuyển sang <code>gemini-4-hydrogen</code> khi lỗi.</p>
+        <textarea id="txtPaidKeyInput" placeholder="Dán key AIza... hoặc AQ...., mỗi dòng một key" class="spaced"></textarea>
+        <button id="btnAddPaidKey" class="btn-primary btn-block spaced" type="button">Thêm vào paid pool</button>
         <div id="paidKeyList" class="key-list"></div>
       </section>
 
       <section class="card">
-        <div class="card-title">
-          <span>Free Keys Pool</span>
+        <div class="card-head">
+          <h2>Free keys</h2>
           <span class="pill">gemini-4-hydrogen</span>
         </div>
-        <p>Key miễn phí — chạy <code>gemini-4-hydrogen</code>, fallback sang <code>gemini-3.8-flash</code>.</p>
-        <textarea id="txtFreeKeyInput" placeholder="Dán key AIza... hoặc AQ...., mỗi dòng 1 key"></textarea>
-        <button id="btnAddFreeKey" class="btn-primary" style="width: 100%; margin-top: 6px;">+ Thêm vào Free Pool</button>
+        <p class="hint">Key miễn phí — chạy <code>gemini-4-hydrogen</code>, tự chuyển sang <code>gemini-3.8-flash</code> khi lỗi.</p>
+        <textarea id="txtFreeKeyInput" placeholder="Dán key AIza... hoặc AQ...., mỗi dòng một key" class="spaced"></textarea>
+        <button id="btnAddFreeKey" class="btn-primary btn-block spaced" type="button">Thêm vào free pool</button>
         <div id="freeKeyList" class="key-list"></div>
       </section>
     </div>
 
-    <!-- TAB 3: GHI CHÚ & XUẤT BẢN -->
+    <!-- ============ TAB 3: CÔNG CỤ ============ -->
     <div id="tabNotes" class="tab-pane">
-      <section class="card" id="feedbackCard">
-        <div class="card-title">Feedback / Báo lỗi</div>
-        <p>Sao chép mẫu báo lỗi, điền cách tái hiện và gửi qua GitHub, Discord hoặc Facebook. Không gửi API key hoặc mật khẩu.</p>
-        <div class="grid">
-          <button id="copyFeedback" class="btn-primary">Sao chép mẫu báo lỗi</button>
-          <button id="copyDiscord">Discord: lam017367</button>
+      <section class="card">
+        <div class="card-head"><h2>Ghi chú cục bộ</h2></div>
+        <textarea id="note" placeholder="Ghi chú cách làm hoặc câu cần xem lại..."></textarea>
+        <div class="btn-row spaced">
+          <button id="bookmark" type="button">Đánh dấu</button>
+          <button id="saveNote" class="btn-primary" type="button">Lưu ghi chú</button>
         </div>
-        <p style="margin-top: 10px; margin-bottom: 0;">
-          <a href="https://github.com/shizunavn/onluyen-kit/issues" target="_blank" rel="noopener noreferrer" style="color: #93c5fd;">GitHub Issues</a>
-          · <a href="https://www.facebook.com/profile.php?id=61591530574387" target="_blank" rel="noopener noreferrer" style="color: #93c5fd;">Facebook</a>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Xuất tài liệu học tập</h2></div>
+        <div class="grid">
+          <button id="copyTutor" type="button">Prompt gợi ý</button>
+          <button id="refresh" type="button">Đọc lại trang</button>
+          <button id="exportMd" type="button">Xuất Markdown</button>
+          <button id="exportJson" type="button">Xuất JSON</button>
+        </div>
+      </section>
+
+      <section class="card" id="feedbackCard">
+        <div class="card-head"><h2>Báo lỗi &amp; góp ý</h2></div>
+        <p class="hint">Sao chép mẫu báo lỗi, điền cách tái hiện rồi gửi qua GitHub, Discord hoặc Facebook. Không gửi API key hoặc mật khẩu.</p>
+        <div class="grid spaced">
+          <button id="copyFeedback" type="button">Sao chép mẫu báo lỗi</button>
+          <button id="copyDiscord" type="button">Discord: lam017367</button>
+        </div>
+        <p class="links">
+          <a href="https://github.com/shizunavn/onluyen-kit/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+          <span>·</span>
+          <a href="https://www.facebook.com/profile.php?id=61591530574387" target="_blank" rel="noopener noreferrer">Facebook</a>
         </p>
       </section>
-      <section class="card">
-        <div class="card-title">Xuất tài liệu học tập</div>
-        <div class="grid">
-          <button id="copyTutor" class="btn-primary">💡 Prompt Gợi ý</button>
-          <button id="refresh">↻ Đọc lại trang</button>
-          <button id="exportMd">↓ Xuất Markdown</button>
-          <button id="exportJson">↓ Xuất JSON</button>
-        </div>
-      </section>
 
       <section class="card">
-        <div class="card-title">Ghi chú cục bộ</div>
-        <textarea id="note" placeholder="Ghi chú cách làm hoặc câu cần xem lại..."></textarea>
-        <div style="display: flex; gap: 8px; margin-top: 6px;">
-          <button id="bookmark" class="btn-accent" style="flex: 1;">☆ Đánh dấu</button>
-          <button id="saveNote" style="width: 100px;">Lưu ghi chú</button>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-title">Đã xem gần đây</div>
+        <div class="card-head"><h2>Đã xem gần đây</h2></div>
         <div id="history" class="history"><div class="history-item">Chưa có dữ liệu.</div></div>
       </section>
     </div>
   </main>
 
-  <footer>OnluyenKit · <button id="openFeedback" style="padding: 2px 6px; font-size: 10px;">Feedback / Báo lỗi</button></footer>
+  <footer>
+    <span>OnluyenKit</span>
+    <button id="openFeedback" type="button">Báo lỗi</button>
+  </footer>
+
   <script src="popup.js"></script>
 </body>
 </html>
