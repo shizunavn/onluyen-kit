@@ -1,0 +1,52 @@
+/* Design tokens — dark only. Values are frozen by dashboard/API.md. */
+:root {
+  color-scheme: dark;
+
+  --bg: #070B12;
+  --surface: #0C1320;
+  --raised: #111A2B;
+  --border: #22304A;
+  --text: #E8EEF9;
+  --muted: #8AA0BF;
+  --accent: #4C8DFF;
+  --accent-strong: #2F6FE0;
+  --on-accent: #04101F;
+  --ok: #22C55E;
+  --warn: #F59E0B;
+  --danger: #EF4444;
+
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-20: 20px;
+  --fs-28: 28px;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 45%), 0 2px 8px rgb(0 0 0 / 25%);
+  --shadow-2: 0 18px 48px rgb(0 0 0 / 55%);
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+
+  --font-ui: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --rail-w: 236px;
+  --content-max: 1320px;
+
+  --z-strip: 10;
+  --z-dock: 20;
+  --z-drawer: 60;
+  --z-dialog: 70;
+  --z-toast: 80;
+
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+}

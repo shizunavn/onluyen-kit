@@ -1292,7 +1292,7 @@
             ...(message.action === 'OL_PREPARE_EXAM' ? { questions, snapshot: { id: promptSnapshot.id, signature: promptSnapshot.signature } } : {})
           });
         } catch (error) {
-          sendResponse({ ok: false, error: error.message, report: error.report });
+          sendResponse({ ok: false, error: error.message, code: error.code || null, report: error.report });
         }
       })();
       return true;

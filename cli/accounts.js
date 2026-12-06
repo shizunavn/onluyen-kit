@@ -161,7 +161,7 @@ async function handleVerify(opts) {
   const concurrency = opts.concurrency
     || (Number.isFinite(cfgConcurrency) && cfgConcurrency >= 1 ? Math.min(8, Math.floor(cfgConcurrency)) : 3);
   const useAll = opts.all || !opts.accounts.length;
-  const accounts = accountVault.resolveAccounts(opts.accounts, { ...vaultOpts, all: useAll });
+  const accounts = accountVault.resolveAccounts(opts.accounts, { ...vaultOpts, all: useAll, includeDisabled: !useAll });
   const executablePath = bulkRunner.chromeExecutable();
   if (!executablePath) throw new Error('Không tìm thấy Chrome hoặc Edge. Có thể đặt biến CHROME_PATH.');
 

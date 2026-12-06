@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070B12">
+  <title>OnluyenKit · Bảng điều khiển</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/css/tokens.css">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/layout.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+</head>
+<body>
+  <a class="olk-skip" id="skip" href="#view">Bỏ qua điều hướng</a>
+
+  <div class="olk-shell">
+    <nav class="olk-rail" id="rail" aria-label="Điều hướng chính">
+      <a class="olk-rail__brand" href="#/overview">
+        <span class="olk-rail__mark" aria-hidden="true">OK</span>
+        <span class="olk-rail__brand-text">
+          <span class="olk-rail__name">OnluyenKit</span>
+          <span class="olk-rail__sub">Bảng điều khiển</span>
+        </span>
+      </a>
+      <p class="olk-sr-only">Dùng Alt+1 đến Alt+6 để chuyển nhanh giữa các màn hình.</p>
+      <ul class="olk-nav" id="rail-nav"></ul>
+      <div class="olk-rail__foot" id="rail-foot"></div>
+    </nav>
+
+    <main class="olk-main">
+      <div class="olk-status-strip" id="status-strip" aria-live="polite"></div>
+      <h1 class="olk-sr-only" id="screen-title">Tổng quan</h1>
+      <section class="olk-view" id="view" role="region" aria-labelledby="screen-title" tabindex="-1"></section>
+      <div class="olk-dock" id="dock"></div>
+    </main>
+  </div>
+
+  <div class="olk-toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="module" src="assets/js/app.js"></script>
+</body>
+</html>

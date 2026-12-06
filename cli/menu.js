@@ -690,6 +690,7 @@ function printHelp() {
   console.log([
     'OnluyenKit Interactive Launcher (không cần nhớ cờ CLI)',
     'Cách dùng: chạy `node cli/menu.js`, `npm start`, hoặc nhấp đúp `start.bat` trên Windows.',
+    'Bảng điều khiển web: `npm run dashboard` (hoặc `start.bat dashboard`).',
     'Hỗ trợ làm bài, quét trạng thái History, quản lý tài khoản mã hóa, chỉnh config.json và bulk-tests.txt.'
   ].join('\n'));
 }
@@ -702,9 +703,10 @@ async function runMenu() {
     console.log('  [3] Quản lý tài khoản (xem, thêm, nhập hàng loạt, verify)');
     console.log('  [4] Cài đặt nhanh (ẩn/hiện Chrome, số luồng, chế độ mặc định)');
     console.log('  [5] Danh sách bài tập (bulk-tests.txt)');
+    console.log('  [6] Bảng điều khiển web (dashboard, chạy trong trình duyệt)');
     console.log('  [0] Thoát');
 
-    const choice = await askLine('\nChọn chức năng [1-5, 0]: ');
+    const choice = await askLine('\nChọn chức năng [1-6, 0]: ');
     if (choice === '0' || /^exit|quit$/i.test(choice)) {
       console.log('Tạm biệt!');
       return;
@@ -715,11 +717,26 @@ async function runMenu() {
       else if (choice === '3') await menuAccounts();
       else if (choice === '4') await menuSettings();
       else if (choice === '5') await menuBulkLinks();
+      else if (choice === '6') await flowDashboard();
       else if (choice) console.log('  Lựa chọn không hợp lệ.');
     } catch (error) {
       console.error(`  LỖI: ${error.message}`);
     }
   }
+}
+
+async function flowDashboard() {
+  const { startDashboard } = require('./dashboard');
+  const app = await startDashboard({ open: true });
+  console.log(`\n  Bảng điều khiển đang chạy: ${app.url}`);
+  console.log('  Giữ cửa sổ này mở. Dừng bảng điều khiển bằng Ctrl+C ở đây.');
+  await new Promise(resolve => {
+    const stop = () => {
+      app.close().finally(() => resolve());
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
 }
 
 async function main(argv = process.argv.slice(2)) {

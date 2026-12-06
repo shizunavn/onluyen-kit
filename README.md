@@ -141,10 +141,24 @@ npm run bulk:all:dry                          # Chạy thử tất cả tài kho
 
 ---
 
+## 📊 Bảng điều khiển web (dashboard)
+
+Dashboard cục bộ để điều khiển runner bằng chuột: tổng quan trạng thái, chạy/dừng lượt chạy với thanh tiến trình theo từng tài khoản, quản lý tài khoản, sửa `bulk-tests.txt` có kiểm tra link, xem kết quả & xuất CSV/JSON, chỉnh thiết lập.
+
+```sh
+npm run dashboard          # hoặc: start.bat dashboard, hoặc chọn [6] trong menu
+```
+
+- Chỉ lắng nghe `127.0.0.1`, mở bằng URL kèm token một lần (cookie `HttpOnly` + `SameSite=Strict`), CSP `default-src 'self'`, không framework, không thêm npm dependency.
+- Chạy thử (dry-run) là mặc định; **nộp bài thật phải gõ `NOP` để xác nhận** — dashboard không bao giờ tự nộp.
+- Khoá Gemini chỉ hiển thị số lượng; mật khẩu không bao giờ rời khỏi máy (thêm/xoá qua `publicAccountView`).
+- `dashboard/` không được đóng gói vào `.crx` (`pack-crx.js` dùng whitelist). Đặc tả API: [`dashboard/API.md`](dashboard/API.md). Kiểm thử: `node tests/dashboard.test.js`.
+
 ## 🧪 Kiến trúc & Kiểm thử
 
 ```sh
-npm test   # Chạy toàn bộ 8 suites (unit + Puppeteer DOM/popup/CLI/DOCX)
+npm test   # Chạy toàn bộ 9 suites (unit + Puppeteer DOM/popup/CLI/DOCX)
+node tests/dashboard.test.js   # Suite dashboard (không cần Chrome)
 ```
 
 | Thành phần | Vai trò chính |
@@ -154,6 +168,7 @@ npm test   # Chạy toàn bộ 8 suites (unit + Puppeteer DOM/popup/CLI/DOCX)
 | [`content.js`](content.js), [`inject.js`](inject.js) | Hook API đề thi trong page context và điều phối quy trình thu thập/tự điền. |
 | [`background.js`](background.js), [`popup.html`](popup.html), [`popup.js`](popup.js) | Service worker MV3 và giao diện điều khiển extension. |
 | [`cli/bulk-runner.js`](cli/bulk-runner.js) | Runner Puppeteer dùng chung driver với extension. |
+| [`cli/dashboard/`](cli/dashboard/), [`dashboard/`](dashboard/) | Máy chủ cục bộ + giao diện web điều khiển runner (spawns `bulk-runner`, không `require`). |
 
 Chi tiết đặc tả đối chiếu công thức và quy ước phát triển xem tại [`MATH_CONTENT.md`](MATH_CONTENT.md) và [`AGENTS.md`](AGENTS.md).
 

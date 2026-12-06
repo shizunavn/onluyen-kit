@@ -1,0 +1,95 @@
+/* Results screen: filters, KPI bullets, runs table and the per-run drawer. */
+
+.screen-results {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.screen-results__toolbar {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.screen-results__filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  align-items: end;
+}
+
+.screen-results__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  justify-content: flex-end;
+}
+
+.screen-results__note {
+  min-height: 1.4em;
+  margin: 0;
+}
+
+.screen-results__summary,
+.screen-results__drawer-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--sp-3);
+}
+
+.screen-results__table {
+  padding: 0;
+  overflow: hidden;
+}
+
+.screen-results__table .olk-table-wrap {
+  border: 0;
+}
+
+.screen-results__when {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.screen-results__when .olk-mono {
+  font-size: var(--fs-11);
+}
+
+.screen-results__drawer-body {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.screen-results__drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.screen-results__note.olk-muted {
+  color: var(--muted);
+  font-size: var(--fs-12);
+}
+
+@media (max-width: 900px) {
+  .screen-results__filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .screen-results__filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .screen-results__actions {
+    justify-content: stretch;
+  }
+
+  .screen-results__actions .olk-btn {
+    flex: 1 1 auto;
+  }
+}

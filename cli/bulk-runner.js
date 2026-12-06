@@ -66,6 +66,7 @@ function parseArgs(argv) {
     vaultFile: null,
     mode: 'ask',
     exportPromptOnly: false,
+    stdinPrompt: false,
     apiTimeoutMs: Number(process.env.GEMINI_TIMEOUT_MS) || 90000,
     prescan: true,
     scanOnly: false,
@@ -120,6 +121,9 @@ function parseArgs(argv) {
       args.exportPromptOnly = true;
       args.mode = 'prompt';
       explicit.add('mode');
+    }
+    else if (value === '--stdin-prompt') {
+      args.stdinPrompt = true;
     }
     else if (value === '--api-timeout') {
       const seconds = Number(argv[++index]);
@@ -723,23 +727,39 @@ async function askCredentials(useEnvironment = true) {
 }
 
 function copyTextToClipboard(text) {
-  try {
-    if (process.platform === 'win32') {
-      const psScript = "$ProgressPreference = 'SilentlyContinue'; Set-Clipboard -Value ([Console]::In.ReadToEnd())";
-      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-      childProcess.execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-        { input: String(text || ''), encoding: 'utf8', windowsHide: true, timeout: 5000 }
-      );
-      return true;
+  const value = String(text || '');
+  if (process.platform === 'win32') {
+    const psScript = "$ProgressPreference = 'SilentlyContinue'; Set-Clipboard -Value ([Console]::In.ReadToEnd())";
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        childProcess.execFileSync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+          { input: value, encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'] }
+        );
+        return true;
+      } catch (_clipboardError) {
+        if (attempt === 0) {
+          try {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+          } catch (_waitError) {}
+        }
+      }
     }
+    return false;
+  }
+  try {
     if (process.platform === 'darwin') {
-      childProcess.execFileSync('pbcopy', [], { input: String(text || ''), encoding: 'utf8', timeout: 5000 });
+      childProcess.execFileSync('pbcopy', [], { input: value, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'] });
       return true;
     }
   } catch (_clipboardError) {}
   return false;
+}
+
+function isExportOnlyPrompt(context = {}) {
+  return !!context.exportPromptOnly || (context.mode === 'prompt' && !process.stdin.isTTY && !context.stdinPrompt);
 }
 
 function exportPromptForExternalAI(prompt, testId, questions = [], options = {}) {
@@ -756,20 +776,104 @@ function exportPromptForExternalAI(prompt, testId, questions = [], options = {})
   };
 }
 
-function askExternalAnswerPayload(testId, missingCount, promptInfo) {
-  if (!process.stdin.isTTY) return Promise.resolve(null);
+async function exportPromptImages(testId, questions = [], options = {}) {
+  const imageFiles = promptBuilder.promptImageFiles(questions);
+  if (!imageFiles.length) return { imagesDir: null, savedFiles: [], failures: [] };
+
+  const imagesDir = options.imagesDir || cachePath('prompts', `${testId || 'exam'}-images`);
+  fs.mkdirSync(imagesDir, { recursive: true });
+  for (const existing of fs.readdirSync(imagesDir, { withFileTypes: true })) {
+    if (existing.isFile()) {
+      try {
+        fs.unlinkSync(path.join(imagesDir, existing.name));
+      } catch (_err) {}
+    }
+  }
+
+  const savedFiles = [];
+  const failures = [];
+  for (const file of imageFiles) {
+    const safeName = path.basename(file.filename).replace(/[^a-z0-9._-]/gi, '_') || `image-${file.index}.png`;
+    try {
+      let buffer = null;
+      const dataMatch = String(file.src || '').match(/^data:image\/[\w.+-]+(;base64)?,([\s\S]*)$/i);
+      if (dataMatch) {
+        buffer = dataMatch[1]
+          ? Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64')
+          : Buffer.from(decodeURIComponent(dataMatch[2]), 'utf8');
+      } else if (/^https?:\/\//i.test(file.src || '')) {
+        try {
+          const response = await fetch(file.src, { signal: AbortSignal.timeout(15000) });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          buffer = Buffer.from(await response.arrayBuffer());
+        } catch (fetchErr) {
+          if (!options.page) throw fetchErr;
+        }
+      }
+      if (!buffer && options.page) {
+        const b64 = await options.page.evaluate(async src => {
+          const res = await fetch(src, { credentials: 'include' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let bin = '';
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return btoa(bin);
+        }, file.src);
+        buffer = Buffer.from(b64, 'base64');
+      }
+      if (!buffer || !buffer.length) throw new Error('Dữ liệu ảnh rỗng');
+      const filePath = path.join(imagesDir, safeName);
+      fs.writeFileSync(filePath, buffer);
+      savedFiles.push({
+        name: safeName,
+        filePath,
+        question: file.question,
+        choiceLabels: file.choiceLabels
+      });
+    } catch (error) {
+      failures.push(`${safeName}: ${error.message}`);
+    }
+  }
+  return { imagesDir, savedFiles, failures };
+}
+
+function askExternalAnswerPayload(testId, missingCount, promptInfo, options = {}) {
+  const allowPiped = !!options.allowPipedStdin;
+  if (!process.stdin.isTTY && !allowPiped) return Promise.resolve(null);
   console.log(`\n=== CHẾ ĐỘ PROMPT AI BÊN NGOÀI (${missingCount} câu thiếu · bài ${testId || 'không rõ ID'}) ===`);
   console.log(`  1. Đã xuất prompt (${promptInfo.charCount} ký tự) ra file: ${promptInfo.promptFile}`);
   if (promptInfo.copied) console.log('  2. Đã tự động sao chép prompt vào clipboard — chỉ cần Ctrl+V gửi cho ChatGPT/Claude/Gemini Web.');
   else console.log('  2. Mở file prompt ở trên, sao chép toàn bộ gửi cho ChatGPT/Claude/Gemini Web.');
-  if (promptInfo.imageCount) {
-    console.log(`  Lưu ý: Đề có ${promptInfo.imageCount} ảnh — nếu AI cần xem hình, hãy mở đề trên trình duyệt hoặc dùng --mode api.`);
+  if (promptInfo.savedImages?.length && promptInfo.imagesDir) {
+    console.log(`  Đã tải ${promptInfo.savedImages.length} ảnh đề vào thư mục: ${promptInfo.imagesDir}`);
+  } else if (promptInfo.imageCount) {
+    console.log(`  Lưu ý: Đề có ${promptInfo.imageCount} ảnh nhưng không tải được — nếu AI cần xem hình, hãy mở đề trên trình duyệt hoặc dùng --mode api.`);
+  }
+  if (promptInfo.imageFailures?.length) {
+    console.log(`  Cảnh báo: ${promptInfo.imageFailures.length} ảnh không tải được (${promptInfo.imageFailures.slice(0, 2).join('; ')}).`);
   }
   console.log('  3. Dán JSON đáp án trả về vào đây (hoặc gõ đường dẫn file .json, gõ END nếu terminal chưa tự nhận, Enter/SKIP để dừng):');
 
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdin.isTTY ? process.stdout : undefined,
+    terminal: !!process.stdin.isTTY
+  });
   const lines = [];
+  let settled = false;
   return new Promise((resolve, reject) => {
+    const settleResolve = value => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(value);
+    };
+    const settleReject = error => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      reject(error);
+    };
     const resolveJsonOrPath = rawInput => {
       const trimmed = rawInput.trim();
       if (!trimmed || /^skip$/i.test(trimmed)) return null;
@@ -785,24 +889,24 @@ function askExternalAnswerPayload(testId, missingCount, promptInfo) {
     };
 
     const finish = () => {
-      rl.close();
-      if (!lines.length) return resolve(null);
+      if (!lines.length) return settleResolve(null);
       try {
-        resolve(resolveJsonOrPath(lines.join('\n')));
+        settleResolve(resolveJsonOrPath(lines.join('\n')));
       } catch (error) {
-        reject(new Error(`JSON đáp án không hợp lệ: ${error.message}`));
+        settleReject(new Error(`JSON đáp án không hợp lệ: ${error.message}`));
       }
     };
 
+    rl.once('close', () => settleResolve(null));
     rl.on('line', line => {
+      if (allowPiped && !lines.length && /^END$/i.test(line.trim())) return;
       if (!lines.length && (!line.trim() || /^skip$/i.test(line.trim()))) return finish();
       if (/^END$/i.test(line.trim())) return finish();
       lines.push(line);
       const joined = lines.join('\n');
       try {
         const parsed = resolveJsonOrPath(joined);
-        rl.close();
-        resolve(parsed);
+        settleResolve(parsed);
       } catch (_incompleteJson) {}
     });
   });
@@ -986,7 +1090,8 @@ async function login(page, credentialState) {
   }
 }
 
-async function enterTest(page) {
+async function enterTest(page, options = {}) {
+  const waitTimeoutMs = Math.max(1000, Number(options.timeoutMs) || 30000);
   const activeStepSelector = '#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .sections > .scroll-rest > .question[id], app-test-step-docx-2026';
   try {
     await page.waitForFunction(selector => {
@@ -995,7 +1100,7 @@ async function enterTest(page) {
         !element.closest('.breadcrumb, ol.breadcrumb, nav[aria-label="breadcrumb"]')
         && /^(làm bài|bắt đầu|bắt đầu làm bài|tiếp tục|tiếp tục làm bài|vào làm|làm lại)$/i.test((element.innerText || '').replace(/\s+/g, ' ').trim())
       );
-    }, { timeout: 30000 }, activeStepSelector);
+    }, { timeout: waitTimeoutMs }, activeStepSelector);
   } catch (_error) {}
 
   const waitHydrated = async () => {
@@ -1195,8 +1300,8 @@ async function sendToContent(page, message) {
 }
 
 async function prepareExam(page, options = {}) {
-  const rawWaitMs = Number.isFinite(Number(options.rawWaitMs)) ? Math.max(0, Number(options.rawWaitMs)) : 1500;
-  const retryDelayMs = Number.isFinite(Number(options.retryDelayMs)) ? Math.max(0, Number(options.retryDelayMs)) : 400;
+  const rawWaitMs = Number.isFinite(Number(options.rawWaitMs)) ? Math.max(0, Number(options.rawWaitMs)) : 3000;
+  const retryDelayMs = Number.isFinite(Number(options.retryDelayMs)) ? Math.max(0, Number(options.retryDelayMs)) : 450;
   const hasRaw = await page.evaluate(() => (window.__ONLUYEN_CACHED_QUESTIONS__?.length || 0) > 0).catch(() => false);
   if (!hasRaw && rawWaitMs > 0) {
     await page.waitForFunction(() => (window.__ONLUYEN_CACHED_QUESTIONS__?.length || 0) > 0, { timeout: rawWaitMs }).catch(() => {});
@@ -1208,9 +1313,11 @@ async function prepareExam(page, options = {}) {
   let prepared = await sendToContent(page, { action: 'OL_PREPARE_EXAM' });
   const isRaceError = res => res && !res.ok && (
     res.code === 'PAGE_CHANGED'
-    || /Nội dung đề API khác nguồn đã đọc|API vừa cập nhật|Phiếu trả lời\/API có thêm câu/i.test(res.error || '')
+    || res.code === 'SCRAPE_INCOMPLETE'
+    || (Array.isArray(res.report?.issues) && res.report.issues.some(i => i && (i.code === 'PAGE_CHANGED' || i.code === 'SCRAPE_INCOMPLETE')))
+    || /Nội dung đề API khác nguồn đã đọc|Loại câu API khác giao diện|ID API khác ID trên giao diện|Lựa chọn .* của API khác nguồn đã đọc|Ảnh API khác nguồn đã đọc|Chưa đọc đủ lựa chọn API|API vừa cập nhật|Phiếu trả lời\/API có thêm câu/i.test(res.error || '')
   );
-  if (isRaceError(prepared)) {
+  for (let attempt = 0; attempt < 2 && isRaceError(prepared); attempt++) {
     if (retryDelayMs > 0) await sleep(retryDelayMs);
     const refreshedRaw = await page.evaluate(() => window.__ONLUYEN_CACHED_QUESTIONS__ || []);
     if (refreshedRaw?.length) {
@@ -1449,7 +1556,22 @@ async function extractHistoryResultFromPage(page, historyUrl, options = {}) {
     && await page.evaluate(() => !!document.querySelector('[id^="ans-student-"]')).catch(() => false);
   if (!alreadyReady) {
     await page.goto(historyUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.waitForSelector('[id^="ans-student-"]', { timeout: timeoutMs });
+    await page.waitForFunction(() => {
+      if (document.querySelector('[id^="ans-student-"]')) return true;
+      const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').trim();
+      if (!text) return false;
+      if (!/\/history(?:\/|$)/i.test(location.pathname)) return true;
+      return /bài làm đang được chấm điểm|nộp bài thành công|chưa mở xem đáp án|không được phép xem|chưa đến thời gian xem|quay lại sau để xem kết quả/i.test(text);
+    }, { timeout: timeoutMs }).catch(() => {});
+    const hasStudents = await page.evaluate(() => !!document.querySelector('[id^="ans-student-"]')).catch(() => false);
+    if (!hasStudents) {
+      return {
+        ok: false,
+        answers: [],
+        unavailable: true,
+        error: 'Trang History chưa mở xem đáp án hoặc đang chờ chấm điểm.'
+      };
+    }
     const stabilizeDeadline = Date.now() + 2500;
     let lastCount = -1;
     let stableRounds = 0;
@@ -1581,7 +1703,10 @@ async function prescanAccountsForHistory(options) {
             continue;
           }
           if (status.completed) {
-            console.log(`  [Quét] ${label} · ${testId}: đã hoàn thành${status.score !== null ? ` (${status.score} điểm)` : ''}`);
+            const detail = status.gradingPending
+              ? ' (đang chờ chấm điểm)'
+              : (status.score !== null ? ` (${status.score} điểm)` : '');
+            console.log(`  [Quét] ${label} · ${testId}: đã hoàn thành${detail}`);
           } else if (status.inProgress) {
             console.log(`  [Quét] ${label} · ${testId}: đang làm dở (chưa nộp)`);
           } else {
@@ -1592,7 +1717,10 @@ async function prescanAccountsForHistory(options) {
             markAccountCompleted(accountCache, testId, { score: status.score, url });
           }
 
-          if (testId && pendingTestIds.has(testId) && (status.completed || status.hasHistoryLink || status.inProgress)) {
+          if (status.gradingPending) {
+            status.historyUnavailable = true;
+            console.log(`    -> ${label} đang chờ chấm điểm (chưa có đáp án History).`);
+          } else if (testId && pendingTestIds.has(testId) && (status.completed || status.hasHistoryLink || status.inProgress)) {
             const historyUrl = historyUrlForTest(url);
             if (historyUrl) {
               await historyCoordinator.runExclusive(testId, async () => {
@@ -1605,8 +1733,18 @@ async function prescanAccountsForHistory(options) {
                     saveTestCache(testId, existing.questions || [], merged, { historyComplete: hist.ok });
                     console.log(`    -> Lấy được ${hist.answers.length} đáp án xác minh từ History của ${label} (tổng cache: ${merged.length} câu${hist.ok ? ' — ĐỦ 100%, dùng luôn cho các acc còn lại!' : ' — một phần'})`);
                     if (hist.ok) pendingTestIds.delete(testId);
+                  } else if (status.completed) {
+                    console.log(`    -> History của ${label} chưa mở xem đáp án hoặc chưa có chi tiết câu trả lời.`);
                   }
-                } catch (_noHistoryYet) {}
+                  if (hist.unavailable || (!hist.ok && !hist.answers.length)) {
+                    status.historyUnavailable = true;
+                  }
+                } catch (_noHistoryYet) {
+                  status.historyUnavailable = true;
+                  if (status.completed) {
+                    console.log(`    -> History của ${label} chưa mở xem đáp án hoặc chưa có chi tiết câu trả lời.`);
+                  }
+                }
               });
             }
           }
@@ -1650,7 +1788,7 @@ async function processTest(page, url, context) {
   const log = msg => console.log(context.logPrefix ? `${context.logPrefix}${msg}` : msg);
   log(`\n[${context.index}/${context.total}] Mở ${url}`);
 
-  if (context.exportPromptOnly && testId && context.exportedPromptTests?.has(testId)) {
+  if (isExportOnlyPrompt(context) && testId && context.exportedPromptTests?.has(testId)) {
     log(`  SKIP: đã xuất prompt cho bài ${testId} ở tài khoản trước (tránh mở bài mới làm chạy đồng hồ).`);
     return { url, ok: true, skipped: true, reason: 'prompt-already-exported' };
   }
@@ -1690,7 +1828,7 @@ async function processTest(page, url, context) {
   let historyAnswers = [];
   let visitedHistory = false;
   const existingTestCache = loadTestCache(testId);
-  if (existingTestCache.historyComplete !== true && (existingStatus.completed || existingStatus.hasHistoryLink || existingStatus.inProgress)) {
+  if (!preStatus?.historyUnavailable && !existingStatus.gradingPending && existingTestCache.historyComplete !== true && (existingStatus.completed || existingStatus.hasHistoryLink || existingStatus.inProgress)) {
     const historyUrl = historyUrlForTest(url);
     if (historyUrl) {
       visitedHistory = true;
@@ -1719,13 +1857,29 @@ async function processTest(page, url, context) {
     log(`  SKIP: tài khoản đã đạt ${existingStatus.score} điểm, không làm lại.`);
     return { url, ok: true, skipped: true, reason: 'perfect-score', score: existingStatus.score, finalUrl: page.url() };
   }
+  if (existingStatus.gradingPending) {
+    log('  SKIP: tài khoản đã nộp bài và đang chờ chấm điểm.');
+    return { url, ok: true, skipped: true, reason: 'grading-pending', score: null, gradingPending: true, finalUrl: page.url() };
+  }
 
   if (visitedHistory) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await waitForRouteToSettle(page);
   }
 
-  await enterTest(page);
+  if (existingStatus.completed) {
+    try {
+      await enterTest(page, { timeoutMs: 3000 });
+    } catch (error) {
+      if (/Link chưa mở được giao diện làm bài/i.test(error?.message || '')) {
+        log('  SKIP: tài khoản đã hoàn thành bài này (không có nút làm lại).');
+        return { url, ok: true, skipped: true, reason: 'completed-no-retry', score: existingStatus.score, finalUrl: page.url() };
+      }
+      throw error;
+    }
+  } else {
+    await enterTest(page);
+  }
 
   // The browser driver owns the complete source snapshot. Prompt generation,
   // JSON import and execution all reuse it, including DOM-only questions.
@@ -1750,7 +1904,7 @@ async function processTest(page, url, context) {
 
     let resolved = bank.matched;
     if (bank.missing.length) {
-      if (context.exportPromptOnly && testId && context.exportedPromptTests?.has(testId)) {
+      if (isExportOnlyPrompt(context) && testId && context.exportedPromptTests?.has(testId)) {
         exportedEarly = { url, ok: true, skipped: true, reason: 'prompt-already-exported' };
         return [];
       }
@@ -1763,9 +1917,16 @@ async function processTest(page, url, context) {
       if (solveMode === 'prompt') {
         const prompt = buildPrompt(bank.missing, snapshot);
         const promptInfo = exportPromptForExternalAI(prompt, testId, bank.missing);
-        if (context.exportPromptOnly || !process.stdin.isTTY) {
+        const imageExport = await exportPromptImages(testId, bank.missing, { page });
+        promptInfo.imagesDir = imageExport.imagesDir;
+        promptInfo.savedImages = imageExport.savedFiles;
+        promptInfo.imageFailures = imageExport.failures;
+        if (isExportOnlyPrompt(context)) {
           if (testId && context.exportedPromptTests) context.exportedPromptTests.add(testId);
           log(`  Đã xuất prompt cho AI bên ngoài: ${promptInfo.promptFile}${promptInfo.copied ? ' (đã copy clipboard)' : ''}`);
+          if (imageExport.savedFiles.length) {
+            log(`  Đã lưu ${imageExport.savedFiles.length} ảnh đề tại: ${imageExport.imagesDir}`);
+          }
           log(`  Sau khi có JSON đáp án, chạy: node cli/bulk-runner.js --url ${url} --all-accounts --answers <file-json> --dry-run`);
           exportedEarly = {
             url,
@@ -1780,7 +1941,7 @@ async function processTest(page, url, context) {
           };
           return [];
         }
-        const pasted = await stdinLock.runExclusive('__stdin__', () => askExternalAnswerPayload(testId, bank.missing.length, promptInfo));
+        const pasted = await stdinLock.runExclusive('__stdin__', () => askExternalAnswerPayload(testId, bank.missing.length, promptInfo, { allowPipedStdin: !!context.stdinPrompt }));
         if (pasted?.length) {
           promptSnapshots.set(bank.missing, snapshot);
           const enrichedPasted = validateAndEnrichAnswers(pasted, bank.missing);
@@ -1941,7 +2102,8 @@ async function runAccountSession(options) {
       };
     });
   }
-  if (options.exportPromptOnly && options.links.every(url => options.exportedPromptTests?.has(testIdFromUrl(url)))) {
+  if ((options.exportPromptOnly || (options.mode === 'prompt' && !process.stdin.isTTY && !options.stdinPrompt))
+      && options.links.every(url => options.exportedPromptTests?.has(testIdFromUrl(url)))) {
     await closeExisting();
     return options.links.map((url, index) => {
       const testId = testIdFromUrl(url);
@@ -1996,6 +2158,7 @@ async function runAccountSession(options) {
     noPaste: !!options.noPaste,
     mode: options.mode || 'ask',
     exportPromptOnly: !!options.exportPromptOnly,
+    stdinPrompt: !!options.stdinPrompt,
     apiTimeoutMs: options.apiTimeoutMs || 90000,
     loginVerified: false,
     index: 0,
@@ -2181,12 +2344,14 @@ async function main() {
           noPaste: args.noPaste,
           mode: args.mode,
           exportPromptOnly: args.exportPromptOnly,
+          stdinPrompt: args.stdinPrompt,
           apiTimeoutMs: args.apiTimeoutMs,
           accountIndex: i + 1,
           accountTotal: batchAccounts.length
         });
-        const passed = sessionResults.filter(result => result.ok).length;
-        console.log(`${concurrent ? `[${credentials.label || credentials.username}] ` : ''}Hoàn tất ${passed}/${sessionResults.length} bài.`);
+        const doneCount = sessionResults.filter(result => result.ok && !result.skipped).length;
+        const skipCount = sessionResults.filter(result => result.skipped).length;
+        console.log(`${concurrent ? `[${credentials.label || credentials.username}] ` : ''}Hoàn tất ${doneCount}/${sessionResults.length} bài${skipCount ? ` (${skipCount} bỏ qua)` : ''}.`);
         return sessionResults;
       });
 
@@ -2227,11 +2392,13 @@ async function main() {
         noPaste: args.noPaste,
         mode: args.mode,
         exportPromptOnly: args.exportPromptOnly,
+        stdinPrompt: args.stdinPrompt,
         apiTimeoutMs: args.apiTimeoutMs
       });
       allResults.push(...sessionResults);
-      const passed = sessionResults.filter(result => result.ok).length;
-      console.log(`\nTài khoản hiện tại hoàn tất ${passed}/${sessionResults.length} bài.`);
+      const doneCount = sessionResults.filter(result => result.ok && !result.skipped).length;
+      const skipCount = sessionResults.filter(result => result.skipped).length;
+      console.log(`\nTài khoản hiện tại hoàn tất ${doneCount}/${sessionResults.length} bài${skipCount ? ` (${skipCount} bỏ qua)` : ''}.`);
 
       if (!process.stdin.isTTY) break;
       const next = await askLine('\n[1] Làm tiếp với tài khoản khác\n[2] Thoát\nChọn: ');
@@ -2240,9 +2407,11 @@ async function main() {
   }
 
   const logFile = writeLog(allResults);
-  const passed = allResults.filter(result => result.ok).length;
-  console.log(`\nTổng cộng ${passed}/${allResults.length} lượt bài thành công. Log: ${logFile}`);
-  if (passed !== allResults.length) process.exitCode = 1;
+  const doneCount = allResults.filter(result => result.ok && !result.skipped).length;
+  const skipCount = allResults.filter(result => result.skipped).length;
+  const failedCount = allResults.filter(result => !result.ok).length;
+  console.log(`\nTổng cộng ${doneCount}/${allResults.length} lượt bài thành công${skipCount ? ` (${skipCount} bỏ qua)` : ''}. Log: ${logFile}`);
+  if (failedCount > 0) process.exitCode = 1;
 }
 
 module.exports = {
@@ -2283,7 +2452,11 @@ module.exports = {
   extractHistoryAnswersFromPage,
   prescanAccountsForHistory,
   mergeAnswerLists,
+  isExportOnlyPrompt,
+  copyTextToClipboard,
+  askExternalAnswerPayload,
   exportPromptForExternalAI,
+  exportPromptImages,
   callGemini,
   runAccountSession,
   loadTestCache,

@@ -5,7 +5,8 @@
   "description": "Onluyen browser extension and local bulk runner",
   "scripts": {
     "start": "node cli/menu.js",
-    "test": "node tests/smoke.test.js && node tests/math-content.test.js && node tests/resilience.test.js && node tests/question-dom.test.js && node tests/cli.test.js && node tests/preflight.test.js && node tests/source-prompt.test.js && node tests/docx.test.js",
+    "dashboard": "node cli/dashboard/index.js",
+    "test": "node tests/smoke.test.js && node tests/dashboard.test.js && node tests/math-content.test.js && node tests/resilience.test.js && node tests/question-dom.test.js && node tests/cli.test.js && node tests/preflight.test.js && node tests/source-prompt.test.js && node tests/docx.test.js",
     "pack": "node pack-crx.js",
     "accounts": "node cli/accounts.js",
     "bulk": "node cli/bulk-runner.js --links bulk-tests.txt --submit",

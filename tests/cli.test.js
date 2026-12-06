@@ -37,7 +37,10 @@ const {
   extractHistoryResultFromPage,
   extractHistoryAnswersFromPage,
   mergeAnswerLists,
-  exportPromptForExternalAI
+  isExportOnlyPrompt,
+  copyTextToClipboard,
+  exportPromptForExternalAI,
+  exportPromptImages
 } = require('../cli/bulk-runner');
 
 assert.equal(comparable(' Trao đổi. '), comparable('trao   đổi'));
@@ -382,6 +385,30 @@ assert.throws(
     assert.equal(retriedPrepare.ok, true);
     assert.equal(await page.evaluate(() => window.__prepareCalls), 2, 'prepareExam phải tự thử lại 1 lần khi gặp PAGE_CHANGED do API về muộn');
 
+    await page.evaluate(() => {
+      let calls = 0;
+      window.__prepareTypeRaceCalls = 0;
+      window.__CLI_CONTENT_LISTENER__ = (_msg, _sender, reply) => {
+        calls++;
+        window.__prepareTypeRaceCalls = calls;
+        if (calls <= 2) {
+          return reply({
+            ok: false,
+            error: 'Câu 1 #13053887: Loại câu API khác giao diện. Hãy kiểm tra lại.',
+            report: { issues: [{ code: 'PAGE_CHANGED' }] }
+          });
+        }
+        return reply({
+          ok: true,
+          questions: [{ number: 1, sourceId: '13053887', answerType: 'MCQ', prompt: 'Q1', choices: [{ label: 'A', text: 'opt' }] }],
+          snapshot: { id: 'snap-type-race', signature: 'sig-type-race' }
+        });
+      };
+    });
+    const retriedTypeRace = await prepareExam(page, { skipDriverInstall: true, rawWaitMs: 20, retryDelayMs: 20 });
+    assert.equal(retriedTypeRace.ok, true);
+    assert.equal(await page.evaluate(() => window.__prepareTypeRaceCalls), 3, 'prepareExam phải tự thử lại tới 2 lần khi Loại câu API khác giao diện');
+
     await page.setContent('<div class="page-scroll">Bài tập đã được hoàn thành.\nĐiểm số\n10\nChi tiết</div>');
     assert.deepEqual(await inspectTestStatus(page), { completed: true, score: 10 });
 
@@ -399,6 +426,9 @@ assert.throws(
     await enterTest(page);
     assert.ok(await page.$('#test-step-question'), 'CLI không mở được bài từ thẻ div.btn-test');
     assert.equal(await page.evaluate(() => __breadcrumbClicked), 0, 'enterTest không được bấm nhầm link Làm bài trong breadcrumb');
+
+    await page.setContent('<div class="page-scroll">Bài tập đã được hoàn thành.</div>');
+    await assert.rejects(() => enterTest(page, { timeoutMs: 1000 }), /Link chưa mở được giao diện làm bài/);
 
     await page.setContent('<button class="ng-star-inserted">Nộp Bài</button>');
     await page.evaluate(() => {
@@ -702,6 +732,27 @@ assert.throws(
     assert.equal(promptExportInfo.promptFile, exportedPromptFile);
     assert.equal(promptExportInfo.copied, false);
     assert.equal(fs.readFileSync(exportedPromptFile, 'utf8'), 'Prompt test nội dung');
+
+    const imgDir = path.join(tmpVaultDir, 'prompt-imgs');
+    const dataPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const imgOut = await exportPromptImages('sample-test', [{
+      number: 13,
+      images: [{ src: dataPng, alt: 'Hình minh hoạ' }],
+      choices: []
+    }], { imagesDir: imgDir });
+    assert.equal(imgOut.savedFiles.length, 1);
+    assert.equal(imgOut.savedFiles[0].name, 'cau-13-anh-01.png');
+    const writtenPng = fs.readFileSync(path.join(imgDir, 'cau-13-anh-01.png'));
+    assert.deepEqual([...writtenPng.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+    assert.equal(parseArgs(['--mode', 'prompt', '--stdin-prompt']).stdinPrompt, true);
+    assert.equal(parseArgs(['--mode', 'prompt']).stdinPrompt, false);
+    assert.equal(isExportOnlyPrompt({ exportPromptOnly: true, mode: 'prompt', stdinPrompt: true }), true);
+    if (!process.stdin.isTTY) {
+      assert.equal(isExportOnlyPrompt({ mode: 'prompt', stdinPrompt: false }), true);
+      assert.equal(isExportOnlyPrompt({ mode: 'prompt', stdinPrompt: true }), false);
+    }
+    assert.equal(typeof copyTextToClipboard, 'function');
 
     assert.deepEqual(cliMenu.parseNumberSelection('1,3', 5), [1, 3]);
     assert.deepEqual(cliMenu.parseNumberSelection('2-4', 5), [2, 3, 4]);
