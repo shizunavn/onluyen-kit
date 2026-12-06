@@ -5,12 +5,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const crypto = require('node:crypto');
+const childProcess = require('node:child_process');
 const puppeteer = require('puppeteer');
 const math = require('../math-content');
 const domUtils = require('../core/dom-utils');
 const contentExtract = require('../core/content-extract');
 const promptBuilder = require('../core/prompt-builder');
 const geminiClient = require('../core/gemini-client');
+const accountVault = require('./account-vault');
 const promptSnapshots = new WeakMap();
 
 const ROOT = path.resolve(__dirname, '..');
@@ -52,18 +54,158 @@ function comparable(value) {
 }
 
 function parseArgs(argv) {
-  const args = { links: 'bulk-tests.txt', answers: [], geminiConfigs: [], submit: false, headless: false };
+  const explicit = new Set();
+  const args = {
+    links: 'bulk-tests.txt',
+    urls: [],
+    answers: [],
+    geminiConfigs: [],
+    configFile: null,
+    accounts: [],
+    allAccounts: false,
+    vaultFile: null,
+    mode: 'ask',
+    exportPromptOnly: false,
+    apiTimeoutMs: Number(process.env.GEMINI_TIMEOUT_MS) || 90000,
+    prescan: true,
+    scanOnly: false,
+    concurrency: 2,
+    prescanConcurrency: 3,
+    submit: false,
+    headless: false,
+    force: false,
+    noPaste: false
+  };
+  Object.defineProperty(args, '_explicit', { value: explicit, enumerable: false });
+  const clampConcurrency = raw => {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 1) return 1;
+    return Math.min(8, Math.floor(num));
+  };
   for (let index = 0; index < argv.length; index++) {
     const value = argv[index];
     if (value === '--links') args.links = argv[++index];
+    else if (value === '--url') args.urls.push(...String(argv[++index] || '').split(',').map(s => s.trim()).filter(Boolean));
     else if (value === '--answers') args.answers.push(...String(argv[++index] || '').split(',').filter(Boolean));
     else if (value === '--gemini-config') args.geminiConfigs.push(argv[++index]);
+    else if (value === '--config') args.configFile = argv[++index];
+    else if (value === '--account') args.accounts.push(...String(argv[++index] || '').split(',').map(s => s.trim()).filter(Boolean));
+    else if (value === '--all-accounts') args.allAccounts = true;
+    else if (value === '--vault') args.vaultFile = argv[++index];
+    else if (value === '--concurrency' || value === '-j') {
+      args.concurrency = clampConcurrency(argv[++index]);
+      explicit.add('concurrency');
+    }
+    else if (value === '--prescan-concurrency') {
+      args.prescanConcurrency = clampConcurrency(argv[++index]);
+      explicit.add('prescanConcurrency');
+    }
+    else if (value === '--mode') {
+      const modeValue = String(argv[++index] || '').trim().toLowerCase();
+      if (!['api', 'prompt', 'ask'].includes(modeValue)) {
+        throw new Error(`Chế độ giải --mode không hợp lệ: "${modeValue}". Chỉ nhận api, prompt hoặc ask.`);
+      }
+      args.mode = modeValue;
+      explicit.add('mode');
+    }
+    else if (value === '--api') {
+      args.mode = 'api';
+      explicit.add('mode');
+    }
+    else if (value === '--prompt' || value === '--manual') {
+      args.mode = 'prompt';
+      explicit.add('mode');
+    }
+    else if (value === '--export-prompt-only') {
+      args.exportPromptOnly = true;
+      args.mode = 'prompt';
+      explicit.add('mode');
+    }
+    else if (value === '--api-timeout') {
+      const seconds = Number(argv[++index]);
+      args.apiTimeoutMs = Number.isFinite(seconds) && seconds > 0 ? Math.max(5000, seconds * 1000) : 90000;
+      explicit.add('apiTimeoutMs');
+    }
+    else if (value === '--no-prescan') {
+      args.prescan = false;
+      explicit.add('prescan');
+    }
+    else if (value === '--scan-only') {
+      args.scanOnly = true;
+      args.prescan = true;
+      explicit.add('prescan');
+    }
+    else if (value === '--force') args.force = true;
+    else if (value === '--no-paste' || value === '--auto') {
+      args.noPaste = true;
+      explicit.add('noPaste');
+    }
     else if (value === '--submit') args.submit = true;
     else if (value === '--dry-run') args.submit = false;
-    else if (value === '--headless') args.headless = true;
-    else if (value === '--headed') args.headless = false;
+    else if (value === '--headless') {
+      args.headless = true;
+      explicit.add('headless');
+    }
+    else if (value === '--headed') {
+      args.headless = false;
+      explicit.add('headless');
+    }
   }
   return args;
+}
+
+function loadRunnerConfig(configPath = null) {
+  const file = configPath
+    ? (path.isAbsolute(configPath) ? configPath : path.resolve(ROOT, configPath))
+    : path.join(ROOT, 'config.json');
+  if (!fs.existsSync(file)) {
+    if (configPath) throw new Error(`Không tìm thấy file config: ${file}`);
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (error) {
+    throw new Error(`Không đọc được config ${path.basename(file)}: ${error.message}`);
+  }
+}
+
+function resolveRunnerOptions(args, config = {}) {
+  const explicit = args._explicit instanceof Set ? args._explicit : new Set();
+  const clamp = (value, fallback) => {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 1) return fallback;
+    return Math.min(8, Math.floor(num));
+  };
+  const cfgMode = typeof config.mode === 'string' && ['api', 'prompt', 'ask'].includes(config.mode.trim().toLowerCase())
+    ? config.mode.trim().toLowerCase()
+    : null;
+  const cfgApiTimeoutMs = Number.isFinite(Number(config.apiTimeoutMs)) && Number(config.apiTimeoutMs) > 0
+    ? Math.max(5000, Number(config.apiTimeoutMs))
+    : (Number.isFinite(Number(config.apiTimeoutSec)) && Number(config.apiTimeoutSec) > 0
+      ? Math.max(5000, Number(config.apiTimeoutSec) * 1000)
+      : null);
+
+  const concurrency = explicit.has('concurrency')
+    ? args.concurrency
+    : clamp(config.concurrency, args.concurrency || 2);
+  const prescanConcurrency = explicit.has('prescanConcurrency')
+    ? args.prescanConcurrency
+    : clamp(config.prescanConcurrency ?? config.concurrency, args.prescanConcurrency || 3);
+
+  return {
+    ...args,
+    headless: explicit.has('headless')
+      ? args.headless
+      : (typeof config.headless === 'boolean' ? config.headless : args.headless),
+    concurrency,
+    prescanConcurrency,
+    prescan: explicit.has('prescan')
+      ? args.prescan
+      : (typeof config.prescan === 'boolean' ? config.prescan : args.prescan),
+    mode: explicit.has('mode') ? args.mode : (cfgMode || args.mode),
+    apiTimeoutMs: explicit.has('apiTimeoutMs') ? args.apiTimeoutMs : (cfgApiTimeoutMs || args.apiTimeoutMs)
+  };
 }
 
 function uniqueStrings(values) {
@@ -121,6 +263,18 @@ function loadGeminiPool(args = {}) {
   return { keys: uniqueStrings(keys), models: uniqueStrings(models), loadedConfigs };
 }
 
+function validateLinks(links, sourceLabel = 'CLI') {
+  const normalized = uniqueStrings(links);
+  for (const link of normalized) {
+    const parsed = new URL(link);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'app.onluyen.vn') {
+      throw new Error(`Link không hợp lệ hoặc không thuộc app.onluyen.vn: ${link}`);
+    }
+  }
+  if (!normalized.length) throw new Error(`${sourceLabel} chưa có link bài test.`);
+  return normalized;
+}
+
 function readLinks(filePath) {
   const absolute = path.resolve(ROOT, filePath);
   if (!fs.existsSync(absolute)) throw new Error(`Không tìm thấy file link: ${absolute}`);
@@ -128,14 +282,7 @@ function readLinks(filePath) {
     .split(/\r?\n/)
     .map(line => line.trim())
     .filter(line => line && !line.startsWith('#'));
-  for (const link of links) {
-    const parsed = new URL(link);
-    if (parsed.protocol !== 'https:' || parsed.hostname !== 'app.onluyen.vn') {
-      throw new Error(`Link không hợp lệ hoặc không thuộc app.onluyen.vn: ${link}`);
-    }
-  }
-  if (!links.length) throw new Error(`File ${absolute} chưa có link bài test.`);
-  return links;
+  return validateLinks(links, `File ${absolute}`);
 }
 
 function testIdFromUrl(url) {
@@ -167,7 +314,45 @@ function readJsonFile(file, fallback) {
 
 function writeJsonFile(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(value, null, 2));
+  const tmpFile = `${file}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(value, null, 2));
+  fs.renameSync(tmpFile, file);
+}
+
+async function runWithConcurrency(items, limit, workerFn) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  const maxWorkers = Math.max(1, Math.min(Number(limit) || 1, list.length));
+  const results = new Array(list.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (true) {
+      const index = cursor++;
+      if (index >= list.length) break;
+      results[index] = await workerFn(list[index], index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: maxWorkers }, () => worker()));
+  return results;
+}
+
+function createSolveCoordinator() {
+  const queues = new Map();
+  return {
+    runExclusive(key, fn) {
+      if (!key) return Promise.resolve().then(fn);
+      const prev = queues.get(key) || Promise.resolve();
+      const next = prev.catch(() => {}).then(fn);
+      const tail = next.catch(() => {});
+      queues.set(key, tail);
+      tail.finally(() => {
+        if (queues.get(key) === tail) queues.delete(key);
+      });
+      return next;
+    }
+  };
 }
 
 function loadTestCache(testId) {
@@ -175,15 +360,34 @@ function loadTestCache(testId) {
   return readJsonFile(cachePath('tests', `${testId}.json`), { answers: [], questions: [] });
 }
 
-function saveTestCache(testId, questions, answers) {
+function saveTestCache(testId, questions, answers, meta = {}) {
   if (!testId) return;
+  const existing = loadTestCache(testId);
+  const historyComplete = meta.historyComplete !== undefined ? !!meta.historyComplete : existing.historyComplete;
   writeJsonFile(cachePath('tests', `${testId}.json`), {
     schemaVersion: 3,
     testId,
     updatedAt: new Date().toISOString(),
+    ...(historyComplete !== undefined ? { historyComplete } : {}),
     questions,
     answers
   });
+}
+
+function mergeAnswerLists(baseAnswers = [], incomingAnswers = []) {
+  const byKey = new Map();
+  const keyOf = entry => (entry?.id != null && String(entry.id).trim() !== '')
+    ? `id:${String(entry.id).replace(/^#/, '')}`
+    : `cau:${String(entry?.cau ?? '')}`;
+  for (const entry of baseAnswers || []) {
+    if (!entry || typeof entry !== 'object') continue;
+    byKey.set(keyOf(entry), entry);
+  }
+  for (const entry of incomingAnswers || []) {
+    if (!entry || typeof entry !== 'object') continue;
+    byKey.set(keyOf(entry), entry);
+  }
+  return [...byKey.values()].sort((a, b) => Number(a.cau || 0) - Number(b.cau || 0));
 }
 
 function accountCacheKey(username) {
@@ -329,6 +533,26 @@ function questionText(entry) {
   return entry?.noi_dung_cau_hoi ?? entry?.question_text ?? entry?.questionText ?? entry?.prompt ?? null;
 }
 
+function resolvedAnswerSignature(question, mapping) {
+  if (!mapping) return null;
+  if (question.answerType === 'TF') {
+    const pairs = Object.entries(mapping.answer || {})
+      .map(([k, v]) => [String(k).toLowerCase(), String(v || '').trim()])
+      .sort((a, b) => a[0].localeCompare(b[0]));
+    return JSON.stringify(['TF', pairs]);
+  }
+  if (question.answerType === 'SHORT' || question.answerType === 'ESSAY') {
+    return JSON.stringify([question.answerType, String(mapping.answer ?? '').trim()]);
+  }
+  const choice = mapping.choice;
+  return JSON.stringify([
+    'MCQ',
+    choice?.label ?? mapping.answer ?? null,
+    choice?.idOption == null ? null : String(choice.idOption),
+    choice ? math.sourceFingerprint(choice.math_content || choice.text || '') : null
+  ]);
+}
+
 function matchBankAnswers(questions, bankEntries) {
   const byId = new Map();
   const entryQuestionSource = e => (math.hasSourceContent(e?.math_content?.question) ? e.math_content.question : null) || questionText(e);
@@ -358,11 +582,22 @@ function matchBankAnswers(questions, bankEntries) {
   for (const question of questions) {
     const promptMatches = byPrompt.get(math.sourceFingerprint(question.math_content?.question || question.prompt)) || [];
     const idMatches = question.sourceId ? byId.get(question.sourceId) || [] : [];
+    let chosenIdEntry = idMatches[0] || null;
     if (idMatches.length > 1) {
-      const validation = math.validateExam([question], idMatches);
-      throw Object.assign(new Error(`Câu ${question.number}: nhiều đáp án cache cho cùng ID.`), { report: math.matchReport(validation) });
+      const evaluated = idMatches.map(candidate => ({
+        entry: candidate,
+        validation: math.validateExam([question], [candidate])
+      }));
+      const valid = evaluated.filter(item => item.validation.ok && item.validation.mappings.length === 1);
+      const signatures = new Set(valid.map(item => resolvedAnswerSignature(question, item.validation.mappings[0])));
+      if (valid.length === idMatches.length && signatures.size === 1) {
+        chosenIdEntry = (valid.find(item => math.hasSourceContent(answerText(item.entry))) || valid[0]).entry;
+      } else {
+        const validation = math.validateExam([question], idMatches);
+        throw Object.assign(new Error(`Câu ${question.number}: nhiều đáp án cache cho cùng ID.`), { report: math.matchReport(validation) });
+      }
     }
-    const entry = idMatches[0] || (promptMatches.length === 1 ? promptMatches[0] : null);
+    const entry = chosenIdEntry || (promptMatches.length === 1 ? promptMatches[0] : null);
     if (!entry) {
       missing.push(question);
       continue;
@@ -373,7 +608,8 @@ function matchBankAnswers(questions, bankEntries) {
 }
 
 let geminiKeyCursor = 0;
-const geminiKeyCooldowns = new Map();
+const geminiKeyModelCooldowns = new Map();
+const geminiAuthFailedKeys = new Set();
 const geminiModelCooldowns = new Map();
 
 function retryDelayMs(response, fallbackMs = 60000) {
@@ -387,19 +623,30 @@ async function geminiImageParts(questions) {
   return geminiClient.prepareGeminiImageParts(questions, 1000);
 }
 
-async function callGemini(keys, models, prompt, questions = []) {
+async function callGemini(keys, models, prompt, questions = [], options = {}) {
+  const timeoutMs = Math.max(5000, Number(options.timeoutMs) || 90000);
+  const batchLabel = options.batchLabel ? ` · ${options.batchLabel}` : '';
   const imagePayload = await geminiImageParts(questions);
   if (imagePayload.failures.length) {
     throw new Error(`Không đọc được ${imagePayload.failures.length} ảnh (${imagePayload.failures.slice(0, 2).join('; ')}).`);
   }
   const failures = [];
-  const orderedKeys = keys.map((_key, index) => keys[(geminiKeyCursor + index) % keys.length]);
-  for (let keyIndex = 0; keyIndex < orderedKeys.length; keyIndex++) {
-    const key = orderedKeys[keyIndex];
-    if ((geminiKeyCooldowns.get(key) || 0) > Date.now()) continue;
-    for (const model of models) {
-      if ((geminiModelCooldowns.get(model) || 0) > Date.now()) continue;
+  const rotatedKeys = keys.map((_, offset) => {
+    const idx = (geminiKeyCursor + offset) % keys.length;
+    return { key: keys[idx], displayIndex: idx + 1 };
+  });
+
+  for (const model of models) {
+    if ((geminiModelCooldowns.get(model) || 0) > Date.now()) continue;
+    for (let offset = 0; offset < rotatedKeys.length; offset++) {
+      const { key, displayIndex } = rotatedKeys[offset];
+      if (geminiAuthFailedKeys.has(key)) continue;
+      const pairKey = `${key}\0${model}`;
+      if ((geminiKeyModelCooldowns.get(pairKey) || 0) > Date.now()) continue;
+
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const startedAt = Date.now();
+      console.log(`  [Gemini] ${model} · key #${displayIndex}/${keys.length}${batchLabel}...`);
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -407,33 +654,46 @@ async function callGemini(keys, models, prompt, questions = []) {
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: prompt }, ...imagePayload.parts] }],
             generationConfig: geminiClient.buildGenerationConfig(model)
-          })
+          }),
+          signal: AbortSignal.timeout(timeoutMs)
         });
+        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
         if (!response.ok) {
           failures.push(`${model}: HTTP ${response.status}`);
+          console.log(`  [Gemini] ${model} · key #${displayIndex}: HTTP ${response.status} (${elapsedSec}s)`);
           if ([401, 403].includes(response.status)) {
-            geminiKeyCooldowns.set(key, Number.POSITIVE_INFINITY);
-            break;
+            geminiAuthFailedKeys.add(key);
+            continue;
           }
           if (response.status === 404) {
             geminiModelCooldowns.set(model, Number.POSITIVE_INFINITY);
-            continue;
-          }
-          if (response.status === 429) {
-            geminiKeyCooldowns.set(key, Date.now() + retryDelayMs(response));
             break;
           }
+          if (response.status === 429) {
+            geminiKeyModelCooldowns.set(pairKey, Date.now() + retryDelayMs(response));
+            continue;
+          }
           if (response.status === 503) {
-            geminiModelCooldowns.set(model, Date.now() + retryDelayMs(response));
+            geminiKeyModelCooldowns.set(pairKey, Date.now() + Math.min(retryDelayMs(response, 30000), 60000));
+            continue;
           }
           continue;
         }
         const data = await response.json();
         const text = data.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
-        geminiKeyCursor = (geminiKeyCursor + keyIndex + 1) % keys.length;
-        return { answers: parseJsonArray(text), model, imageCount: imagePayload.imageCount };
+        const parsed = parseJsonArray(text);
+        geminiKeyCursor = displayIndex % keys.length;
+        console.log(`  [Gemini] ${model} OK (${elapsedSec}s, ${parsed.length} câu).`);
+        return { answers: parsed, model, imageCount: imagePayload.imageCount };
       } catch (error) {
-        failures.push(`${model}: ${error.message}`);
+        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+        const isTimeout = error?.name === 'AbortError' || error?.name === 'TimeoutError' || /timeout|aborted/i.test(error?.message || '');
+        const reason = isTimeout ? `timeout sau ${Math.round(timeoutMs / 1000)}s` : error.message;
+        failures.push(`${model}: ${reason}`);
+        console.log(`  [Gemini] ${model} · key #${displayIndex}: ${reason} (${elapsedSec}s)`);
+        if (isTimeout) {
+          geminiKeyModelCooldowns.set(pairKey, Date.now() + 30000);
+        }
       }
     }
   }
@@ -460,6 +720,102 @@ async function askCredentials(useEnvironment = true) {
   const password = envPassword || parts.join(' ') || await askHidden('Mật khẩu Onluyen: ');
   if (!username || !password) throw new Error('Thiếu tên đăng nhập hoặc mật khẩu.');
   return { username, password };
+}
+
+function copyTextToClipboard(text) {
+  try {
+    if (process.platform === 'win32') {
+      const psScript = "$ProgressPreference = 'SilentlyContinue'; Set-Clipboard -Value ([Console]::In.ReadToEnd())";
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      childProcess.execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        { input: String(text || ''), encoding: 'utf8', windowsHide: true, timeout: 5000 }
+      );
+      return true;
+    }
+    if (process.platform === 'darwin') {
+      childProcess.execFileSync('pbcopy', [], { input: String(text || ''), encoding: 'utf8', timeout: 5000 });
+      return true;
+    }
+  } catch (_clipboardError) {}
+  return false;
+}
+
+function exportPromptForExternalAI(prompt, testId, questions = [], options = {}) {
+  const promptFile = options.promptFile || cachePath('prompts', `${testId || 'exam'}-prompt.txt`);
+  fs.mkdirSync(path.dirname(promptFile), { recursive: true });
+  fs.writeFileSync(promptFile, String(prompt || ''), 'utf8');
+  const copied = options.skipClipboard ? false : copyTextToClipboard(prompt);
+  const imageCount = promptBuilder.promptImageFiles(questions).length;
+  return {
+    promptFile,
+    copied,
+    imageCount,
+    charCount: String(prompt || '').length
+  };
+}
+
+function askExternalAnswerPayload(testId, missingCount, promptInfo) {
+  if (!process.stdin.isTTY) return Promise.resolve(null);
+  console.log(`\n=== CHẾ ĐỘ PROMPT AI BÊN NGOÀI (${missingCount} câu thiếu · bài ${testId || 'không rõ ID'}) ===`);
+  console.log(`  1. Đã xuất prompt (${promptInfo.charCount} ký tự) ra file: ${promptInfo.promptFile}`);
+  if (promptInfo.copied) console.log('  2. Đã tự động sao chép prompt vào clipboard — chỉ cần Ctrl+V gửi cho ChatGPT/Claude/Gemini Web.');
+  else console.log('  2. Mở file prompt ở trên, sao chép toàn bộ gửi cho ChatGPT/Claude/Gemini Web.');
+  if (promptInfo.imageCount) {
+    console.log(`  Lưu ý: Đề có ${promptInfo.imageCount} ảnh — nếu AI cần xem hình, hãy mở đề trên trình duyệt hoặc dùng --mode api.`);
+  }
+  console.log('  3. Dán JSON đáp án trả về vào đây (hoặc gõ đường dẫn file .json, gõ END nếu terminal chưa tự nhận, Enter/SKIP để dừng):');
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const lines = [];
+  return new Promise((resolve, reject) => {
+    const resolveJsonOrPath = rawInput => {
+      const trimmed = rawInput.trim();
+      if (!trimmed || /^skip$/i.test(trimmed)) return null;
+      if (lines.length === 1 && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('```')) {
+        const candidatePath = path.isAbsolute(trimmed) ? trimmed : path.resolve(process.cwd(), trimmed);
+        const fallbackPath = path.resolve(ROOT, trimmed);
+        const resolvedFile = fs.existsSync(candidatePath) ? candidatePath : (fs.existsSync(fallbackPath) ? fallbackPath : null);
+        if (resolvedFile && fs.statSync(resolvedFile).isFile()) {
+          return parseJsonArray(fs.readFileSync(resolvedFile, 'utf8'));
+        }
+      }
+      return parseJsonArray(rawInput);
+    };
+
+    const finish = () => {
+      rl.close();
+      if (!lines.length) return resolve(null);
+      try {
+        resolve(resolveJsonOrPath(lines.join('\n')));
+      } catch (error) {
+        reject(new Error(`JSON đáp án không hợp lệ: ${error.message}`));
+      }
+    };
+
+    rl.on('line', line => {
+      if (!lines.length && (!line.trim() || /^skip$/i.test(line.trim()))) return finish();
+      if (/^END$/i.test(line.trim())) return finish();
+      lines.push(line);
+      const joined = lines.join('\n');
+      try {
+        const parsed = resolveJsonOrPath(joined);
+        rl.close();
+        resolve(parsed);
+      } catch (_incompleteJson) {}
+    });
+  });
+}
+
+async function resolveSolveMode(requestedMode, context) {
+  if (requestedMode === 'api' || requestedMode === 'prompt') return requestedMode;
+  if (context.noPaste || !process.stdin.isTTY) return 'api';
+  console.log(`\nThiếu đáp án cho ${context.missingCount}/${context.totalCount} câu. Chọn chế độ giải:`);
+  console.log('  [1] Dùng Gemini API tự động');
+  console.log('  [2] Xuất Prompt cho AI bên ngoài (lưu file + copy clipboard) rồi dán JSON đáp án');
+  const choice = await askLine('Chọn (1/2): ');
+  return choice.trim() === '2' ? 'prompt' : 'api';
 }
 
 function askAnswerJsonOrSkip(testId, missingCount) {
@@ -559,10 +915,11 @@ async function isLoginPage(page) {
 async function waitForRouteToSettle(page) {
   try {
     await page.waitForFunction(() => /\/login(?:[/?#]|$)/i.test(location.pathname)
-      || !!document.querySelector('input[type="password"], #test-step-question, .btn-test, [id^="ans-student-"]'),
+      || !!document.querySelector('input[type="password"], #test-step-question, .btn-test, [id^="ans-student-"]')
+      || /Bài tập đã được hoàn thành|Không thể truy cập vào bài tập|Không tìm thấy bài tập/i.test(document.body?.innerText || ''),
     { timeout: 8000 });
   } catch (_error) {}
-  await sleep(500);
+  await sleep(150);
 }
 
 async function login(page, credentialState) {
@@ -635,16 +992,33 @@ async function enterTest(page) {
     await page.waitForFunction(selector => {
       if (document.querySelector(selector)) return true;
       return Array.from(document.querySelectorAll('button, a, [role="button"], .btn-test')).some(element =>
-        /^(làm bài|bắt đầu|bắt đầu làm bài|tiếp tục|tiếp tục làm bài|vào làm|làm lại)$/i.test((element.innerText || '').replace(/\s+/g, ' ').trim())
+        !element.closest('.breadcrumb, ol.breadcrumb, nav[aria-label="breadcrumb"]')
+        && /^(làm bài|bắt đầu|bắt đầu làm bài|tiếp tục|tiếp tục làm bài|vào làm|làm lại)$/i.test((element.innerText || '').replace(/\s+/g, ' ').trim())
       );
     }, { timeout: 30000 }, activeStepSelector);
   } catch (_error) {}
 
+  const waitHydrated = async () => {
+    try {
+      await page.waitForFunction(() => {
+        if (document.querySelector('.question-info .num, .question-header .num, .answer-sheet .option, app-sidebar-school-test .option, app-sidebar-test .progressbar-list .list-item .item, .sections > .question[id], .sections > .scroll-rest > .question[id]')) {
+          return true;
+        }
+        const container = document.querySelector('#test-step-question .question-container, app-test-step-docx-2026');
+        return !!(container && (container.textContent || '').trim().length > 0 && !document.querySelector('app-test-school-step-data-regular, app-test-step-data-standard'));
+      }, { timeout: 15000 });
+    } catch (_error) {}
+  };
+
   for (let attempt = 0; attempt < 4; attempt++) {
-    if (await page.$(activeStepSelector)) return;
+    if (await page.$(activeStepSelector)) {
+      await waitHydrated();
+      return;
+    }
     const clicked = await page.evaluate(() => {
       const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], .btn-test'));
       const target = candidates.find(element => {
+        if (element.closest('.breadcrumb, ol.breadcrumb, nav[aria-label="breadcrumb"]')) return false;
         const text = (element.innerText || '').replace(/\s+/g, ' ').trim();
         const rect = element.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0 && /^(làm bài|bắt đầu|bắt đầu làm bài|tiếp tục|tiếp tục làm bài|vào làm|làm lại)$/i.test(text);
@@ -674,6 +1048,7 @@ async function enterTest(page) {
   if (!await page.$(activeStepSelector)) {
     throw new Error('Link chưa mở được giao diện làm bài. Hãy dùng link bài test hoặc link /school/test/step/.');
   }
+  await waitHydrated();
 }
 
 async function collectDomQuestion(page) {
@@ -819,10 +1194,33 @@ async function sendToContent(page, message) {
   }), message);
 }
 
-async function prepareExam(page) {
+async function prepareExam(page, options = {}) {
+  const rawWaitMs = Number.isFinite(Number(options.rawWaitMs)) ? Math.max(0, Number(options.rawWaitMs)) : 1500;
+  const retryDelayMs = Number.isFinite(Number(options.retryDelayMs)) ? Math.max(0, Number(options.retryDelayMs)) : 400;
+  const hasRaw = await page.evaluate(() => (window.__ONLUYEN_CACHED_QUESTIONS__?.length || 0) > 0).catch(() => false);
+  if (!hasRaw && rawWaitMs > 0) {
+    await page.waitForFunction(() => (window.__ONLUYEN_CACHED_QUESTIONS__?.length || 0) > 0, { timeout: rawWaitMs }).catch(() => {});
+  }
   const raw = await page.evaluate(() => window.__ONLUYEN_CACHED_QUESTIONS__ || []);
-  await installContentDriver(page, raw);
-  const prepared = await sendToContent(page, { action: 'OL_PREPARE_EXAM' });
+  if (!options.skipDriverInstall) {
+    await installContentDriver(page, raw);
+  }
+  let prepared = await sendToContent(page, { action: 'OL_PREPARE_EXAM' });
+  const isRaceError = res => res && !res.ok && (
+    res.code === 'PAGE_CHANGED'
+    || /Nội dung đề API khác nguồn đã đọc|API vừa cập nhật|Phiếu trả lời\/API có thêm câu/i.test(res.error || '')
+  );
+  if (isRaceError(prepared)) {
+    if (retryDelayMs > 0) await sleep(retryDelayMs);
+    const refreshedRaw = await page.evaluate(() => window.__ONLUYEN_CACHED_QUESTIONS__ || []);
+    if (refreshedRaw?.length) {
+      await page.evaluate(questions => {
+        window.postMessage({ type: 'ONLUYEN_RAW_TEST_DATA', payload: { questions } }, '*');
+      }, refreshedRaw);
+      await page.waitForFunction(() => window.__ONLUYEN_RAW_DATA__?.questions?.length, { timeout: 5000 }).catch(() => {});
+    }
+    prepared = await sendToContent(page, { action: 'OL_PREPARE_EXAM' });
+  }
   if (!prepared?.ok) throw Object.assign(new Error(prepared?.error || 'Không đọc đủ toàn bộ đề.'), { report: prepared?.report });
   return prepared;
 }
@@ -851,6 +1249,7 @@ async function submitTest(page) {
   };
   page.on('dialog', dialogHandler);
   try {
+    const startPath = await page.evaluate(() => location.pathname).catch(() => '');
     const clicked = await page.evaluate(() => {
       const visible = element => {
         const rect = element.getBoundingClientRect();
@@ -860,30 +1259,65 @@ async function submitTest(page) {
       const buttons = Array.from(document.querySelectorAll('button, a')).filter(visible);
       const target = buttons.find(button => /^nộp\s*bài$/i.test((button.innerText || '').replace(/\s+/g, ' ').trim()));
       if (!target) return false;
+      target.dataset.olSubmitTrigger = '1';
       target.click();
       return true;
     });
     if (!clicked) throw new Error('Đã điền xong nhưng không tìm thấy nút Nộp bài.');
-    await sleep(800);
+    await sleep(400);
 
-    if (!dialogAccepted) {
-      await page.evaluate(() => {
-        const visible = element => {
-          const rect = element.getBoundingClientRect();
-          return rect.width > 0 && rect.height > 0;
-        };
-        const modal = document.querySelector('.modal.show, [role="dialog"], .swal2-container');
-        const scope = modal || document;
-        const buttons = Array.from(scope.querySelectorAll('button')).filter(visible);
-        const confirm = buttons.find(button => /^(nộp\s*bài|đồng\s*ý|xác\s*nhận|có)$/i.test((button.innerText || '').replace(/\s+/g, ' ').trim()));
-        confirm?.click();
-      });
+    const confirmDeadline = Date.now() + 10000;
+    while (!dialogAccepted && Date.now() < confirmDeadline) {
+      let state = 'none';
+      try {
+        state = await page.evaluate((forceClick, initialPath) => {
+          const visible = element => {
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+          };
+          const clean = el => (el.innerText || '').replace(/\s+/g, ' ').trim();
+          const isTrigger = el => el.dataset?.olSubmitTrigger === '1';
+
+          let confirm = Array.from(document.querySelectorAll('button.btn-submit, a.btn-submit, .btn-submit'))
+            .find(el => visible(el) && !isTrigger(el));
+          if (!confirm) {
+            const modal = document.querySelector('.modal.show, [role="dialog"], .swal2-container, ngb-modal-window');
+            if (modal) {
+              confirm = Array.from(modal.querySelectorAll('button, a, [role="button"], .btn-test'))
+                .find(el => visible(el) && /^(?:(?:\d+\s+)?nộp\s*bài|đồng\s*ý|xác\s*nhận|có)$/i.test(clean(el)));
+            }
+          }
+          if (!confirm) {
+            confirm = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+              .find(el => visible(el) && !isTrigger(el) && /^(?:nộp\s*bài|đồng\s*ý|xác\s*nhận|có)$/i.test(clean(el)));
+          }
+          if (!confirm) {
+            if ((location.pathname !== initialPath && /\/history(?:\/|$)/i.test(location.pathname))
+              || !!document.querySelector('[id^="ans-student-"]')
+              || /bài tập đã được hoàn thành|điểm số|nộp bài thành công|bài làm đang được chấm điểm/i.test(document.body?.innerText || '')) {
+              return 'done';
+            }
+            return 'none';
+          }
+
+          const disabled = !!confirm.disabled || confirm.getAttribute('aria-disabled') === 'true' || confirm.classList.contains('disabled');
+          const hasCountdown = /^\d+\s+nộp\s*bài$/i.test(clean(confirm));
+          if (disabled || (hasCountdown && !forceClick)) return 'waiting';
+          confirm.click();
+          return 'clicked';
+        }, confirmDeadline - Date.now() <= 1000, startPath);
+      } catch (_navigationInProgress) {
+        break;
+      }
+      if (state === 'clicked' || state === 'done') break;
+      await sleep(250);
     }
 
     try {
-      await page.waitForFunction(() => /\/history(?:\/|$)/i.test(location.pathname)
+      await page.waitForFunction(initialPath => (location.pathname !== initialPath && /\/history(?:\/|$)/i.test(location.pathname))
         || !!document.querySelector('[id^="ans-student-"]')
-        || /kết quả|điểm số/i.test(document.body.innerText), { timeout: 30000 });
+        || /kết quả|điểm số|bài tập đã được hoàn thành|nộp bài thành công|bài làm đang được chấm điểm/i.test(document.body.innerText), { timeout: 30000 }, startPath);
     } catch (_error) {
       throw new Error('Đã bấm Nộp bài nhưng chưa thấy trang Kết quả xác nhận.');
     }
@@ -896,52 +1330,171 @@ async function inspectTestStatus(page) {
   try {
     await page.waitForFunction(() => {
       const text = document.body?.innerText || '';
-      return /Bài tập đã được hoàn thành|Điểm số/i.test(text)
+      return /Bài tập đã được hoàn thành|Điểm số|Nộp bài thành công|Bài làm đang được chấm điểm|Không thể truy cập vào bài tập|Không tìm thấy bài tập|Bạn không có quyền truy cập/i.test(text)
         || !!document.querySelector('#test-step-question, .test-step-question, app-test-step-data-standard, app-test-step-question-option, app-test-step-question-true-false, app-test-step-question-input, app-practice-step-question-option, app-practice-step-question-true-false, .sections > .question[id], .sections > .scroll-rest > .question[id], app-test-step-docx-2026, .btn-test');
     }, { timeout: 15000 });
   } catch (_error) {}
   return page.evaluate(() => {
     const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').replace(/\u00a0/g, ' ');
-    const completed = /Bài tập đã được hoàn thành/i.test(text);
-    const scoreText = text.match(/Điểm số\s*([\d]+(?:[.,][\d]+)?)/i)?.[1] || null;
-    return {
+    const scoreText = text.match(/Điểm số\s*([\d]+(?:[.,][\d]+)?)/i)?.[1]
+      || text.match(/\b(\d+(?:[.,]\d+)?)\s*Điểm\b/i)?.[1]
+      || null;
+    const gradingPending = /Nộp bài thành công|Bài làm đang được chấm điểm/i.test(text) && scoreText === null;
+    const completed = /Bài tập đã được hoàn thành/i.test(text) || gradingPending;
+    const inaccessibleMatch = text.match(/Không thể truy cập vào bài tập|Không tìm thấy bài tập|Bạn không có quyền truy cập/i);
+    const result = {
       completed,
       score: scoreText === null ? null : Number(scoreText.replace(',', '.'))
     };
+    if (gradingPending) {
+      result.gradingPending = true;
+    }
+    if (inaccessibleMatch) {
+      result.inaccessible = true;
+      result.message = inaccessibleMatch[0];
+    } else if (!completed && /Bài tập vẫn chưa được hoàn thành/i.test(text)) {
+      result.inProgress = true;
+    }
+    if (document.querySelector('a[href*="/history/"]')) {
+      result.hasHistoryLink = true;
+    }
+    return result;
   });
 }
 
 async function readResultScore(page) {
-  const status = await inspectTestStatus(page);
-  return status.score;
+  try {
+    await page.waitForFunction(() => {
+      const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').replace(/\u00a0/g, ' ');
+      return /Điểm số\s*\d|(?:\b|\s)\d+(?:[.,]\d+)?\s*Điểm\b|Nộp bài thành công|Bài làm đang được chấm điểm/i.test(text);
+    }, { timeout: 3500 });
+  } catch (_error) {}
+  return page.evaluate(() => {
+    const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').replace(/\u00a0/g, ' ');
+    const match = text.match(/Điểm số\s*([\d]+(?:[.,][\d]+)?)/i)
+      || text.match(/\b(\d+(?:[.,]\d+)?)\s*Điểm\b/i);
+    return match ? Number(match[1].replace(',', '.')) : null;
+  }).catch(() => null);
 }
 
-async function extractHistoryAnswersFromPage(page, historyUrl) {
-  await page.goto(historyUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await page.waitForSelector('[id^="ans-student-"]', { timeout: 30000 });
+async function readPostSubmitResult(page, options = {}) {
+  const waitMs = Math.max(200, Number(options.waitMs ?? 3000));
+  const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 1200));
+  const reloadWaitMs = Math.max(200, Number(options.reloadWaitMs ?? 2500));
+  const allowReload = options.allowReload !== false;
+
+  const extractDomStatus = () => page.evaluate(() => {
+    const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').replace(/\u00a0/g, ' ');
+    const match = text.match(/Điểm số\s*([\d]+(?:[.,][\d]+)?)/i)
+      || text.match(/\b(\d+(?:[.,]\d+)?)\s*Điểm\b/i);
+    const gradingPending = /Nộp bài thành công|Bài làm đang được chấm điểm/i.test(text);
+    return {
+      score: match ? Number(match[1].replace(',', '.')) : null,
+      gradingPending
+    };
+  }).catch(() => ({ score: null, gradingPending: false }));
+
+  const waitScoreOrPending = async timeout => {
+    try {
+      await page.waitForFunction(() => {
+        const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').replace(/\u00a0/g, ' ');
+        return /Điểm số\s*\d|(?:\b|\s)\d+(?:[.,]\d+)?\s*Điểm\b|Nộp bài thành công|Bài làm đang được chấm điểm/i.test(text);
+      }, { timeout });
+    } catch (_error) {}
+  };
+
+  await waitScoreOrPending(waitMs);
+  let status = await extractDomStatus();
+  if (status.score !== null) {
+    return { score: status.score, gradingPending: false };
+  }
+
+  if (status.gradingPending && allowReload) {
+    if (retryDelayMs > 0) await sleep(retryDelayMs);
+    status = await extractDomStatus();
+    if (status.score !== null) {
+      return { score: status.score, gradingPending: false };
+    }
+    const currentUrl = page.url();
+    if (/^https?:/i.test(currentUrl)) {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      await waitScoreOrPending(reloadWaitMs);
+      status = await extractDomStatus();
+      if (status.score !== null) {
+        return { score: status.score, gradingPending: false };
+      }
+    }
+  }
+
+  return {
+    score: status.score,
+    gradingPending: status.score === null && !!status.gradingPending
+  };
+}
+
+function sameUrlPath(currentUrl, targetUrl) {
+  try {
+    const a = new URL(String(currentUrl || ''));
+    const b = new URL(String(targetUrl || ''));
+    return a.origin === b.origin && a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '');
+  } catch (_err) {
+    return false;
+  }
+}
+
+async function extractHistoryResultFromPage(page, historyUrl, options = {}) {
+  const timeoutMs = Math.max(2000, Number(options.timeoutMs) || 30000);
+  const alreadyReady = options.skipGotoIfReady
+    && sameUrlPath(page.url(), historyUrl)
+    && await page.evaluate(() => !!document.querySelector('[id^="ans-student-"]')).catch(() => false);
+  if (!alreadyReady) {
+    await page.goto(historyUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForSelector('[id^="ans-student-"]', { timeout: timeoutMs });
+    const stabilizeDeadline = Date.now() + 2500;
+    let lastCount = -1;
+    let stableRounds = 0;
+    while (Date.now() < stabilizeDeadline) {
+      const count = await page.evaluate(() => document.querySelectorAll('[id^="ans-student-"]').length).catch(() => 0);
+      if (count > 0 && count === lastCount) {
+        stableRounds++;
+        if (stableRounds >= 2) break;
+      } else {
+        stableRounds = 0;
+        lastCount = count;
+      }
+      await sleep(150);
+    }
+  }
   await installContentDriver(page);
   const result = await sendToContent(page, { action: 'OL_GET_HISTORY_ANSWERS' });
-  if (!result?.ok) throw new Error(result?.error || 'Không đọc được History.');
+  return {
+    ok: !!result?.ok,
+    answers: Array.isArray(result?.answers) ? result.answers : [],
+    error: result?.error || null
+  };
+}
+
+async function extractHistoryAnswersFromPage(page, historyUrl, options = {}) {
+  const result = await extractHistoryResultFromPage(page, historyUrl, options);
+  if (!result.ok) {
+    if (result.answers.length > 0) {
+      console.warn(`  History chỉ lấy được một phần (${result.answers.length} câu đã xác minh đúng): ${result.error}`);
+      return result.answers;
+    }
+    throw new Error(result.error || 'Không đọc được History.');
+  }
   return result.answers;
 }
 
-async function processTest(page, url, context) {
-  const testId = testIdFromUrl(url);
-  console.log(`\n[${context.index}/${context.total}] Mở ${url}`);
-
-  const cachedCompletion = testId && context.accountCache.data.tests?.[testId];
-  if (cachedCompletion?.completed) {
-    console.log(`  SKIP: tài khoản này đã làm bài ${testId} theo cache${cachedCompletion.score !== null ? ` (${cachedCompletion.score} điểm)` : ''}.`);
-    return { url, ok: true, skipped: true, reason: 'account-cache', score: cachedCompletion.score ?? null };
-  }
-
+async function ensureLoggedInForUrl(page, url, credentials) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await waitForRouteToSettle(page);
-  await login(page, context.credentials);
+  if (!await isLoginPage(page)) return;
+  await login(page, credentials);
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await waitForRouteToSettle(page);
   if (await isLoginPage(page)) {
-    await login(page, context.credentials);
+    await login(page, credentials);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await waitForRouteToSettle(page);
   }
@@ -952,26 +1505,224 @@ async function processTest(page, url, context) {
     }).catch(() => '');
     throw new Error(`Đăng nhập Onluyen chưa thành công${loginMessage ? `: ${loginMessage}` : '. Hãy kiểm tra lại tài khoản/mật khẩu.'}`);
   }
+}
 
-  const existingStatus = await inspectTestStatus(page);
+async function prescanAccountsForHistory(options) {
+  const statusByAccount = new Map();
+  const sessionsByAccount = new Map();
+  const pendingTestIds = new Set();
+  for (const url of options.links) {
+    const testId = testIdFromUrl(url);
+    if (!testId) continue;
+    const cached = loadTestCache(testId);
+    if (cached.historyComplete !== true) pendingTestIds.add(testId);
+  }
+
+  if (!options.scanOnly && !pendingTestIds.size && !options.keepSessions) {
+    console.log('\n[Quét trước] Cache đã có đủ 100% đáp án History cho tất cả bài, bỏ qua bước quét.');
+    return { statusByAccount, pendingTestIds, sessionsByAccount };
+  }
+
+  const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 3, options.accounts.length || 1));
+  console.log(`\n[Quét trước] Đang quét ${options.accounts.length} tài khoản (${concurrency} luồng song song, chỉ đọc, không bấm Bắt đầu bài chưa làm)...`);
+  const ownBrowser = !options.sharedBrowser;
+  const browser = options.sharedBrowser || await puppeteer.launch({
+    executablePath: options.executablePath,
+    headless: options.headless,
+    defaultViewport: null,
+    args: options.headless ? [] : ['--start-maximized']
+  });
+  const historyCoordinator = createSolveCoordinator();
+  const vaultUpdates = [];
+
+  try {
+    await runWithConcurrency(options.accounts, concurrency, async account => {
+      if (!options.scanOnly && !options.keepSessions && !pendingTestIds.size) return;
+      const accountKey = account.username.toLowerCase();
+      const perTestStatus = new Map();
+      statusByAccount.set(accountKey, perTestStatus);
+      const accountCache = loadAccountCache(account.username);
+      const label = account.label || account.id || account.username;
+
+      if (!options.force && !options.scanOnly && options.links.every(url => {
+        const tid = testIdFromUrl(url);
+        return !!tid && !!accountCache.data.tests?.[tid]?.completed;
+      })) {
+        console.log(`  [Quét] ${label}: bỏ qua theo cache đã hoàn thành.`);
+        return;
+      }
+
+      const browserContext = await browser.createBrowserContext();
+      const page = await browserContext.newPage();
+      await page.evaluateOnNewDocument(INJECT_SOURCE);
+      let kept = false;
+      try {
+        for (let urlIndex = 0; urlIndex < options.links.length; urlIndex++) {
+          const url = options.links[urlIndex];
+          const testId = testIdFromUrl(url);
+          if (urlIndex === 0) {
+            await ensureLoggedInForUrl(page, url, { username: account.username, password: account.password });
+          } else {
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await waitForRouteToSettle(page);
+          }
+
+          let status = await inspectTestStatus(page);
+          if (status.inaccessible) {
+            await sleep(800);
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await waitForRouteToSettle(page);
+            status = await inspectTestStatus(page);
+          }
+          if (testId) perTestStatus.set(testId, status);
+
+          if (status.inaccessible) {
+            console.log(`  [Quét] ${label} · ${testId}: không thể truy cập (${status.message})`);
+            continue;
+          }
+          if (status.completed) {
+            console.log(`  [Quét] ${label} · ${testId}: đã hoàn thành${status.score !== null ? ` (${status.score} điểm)` : ''}`);
+          } else if (status.inProgress) {
+            console.log(`  [Quét] ${label} · ${testId}: đang làm dở (chưa nộp)`);
+          } else {
+            console.log(`  [Quét] ${label} · ${testId}: chưa làm (giữ nguyên chưa bấm Bắt đầu)`);
+          }
+
+          if (status.completed && status.score !== null && status.score >= 9.999) {
+            markAccountCompleted(accountCache, testId, { score: status.score, url });
+          }
+
+          if (testId && pendingTestIds.has(testId) && (status.completed || status.hasHistoryLink || status.inProgress)) {
+            const historyUrl = historyUrlForTest(url);
+            if (historyUrl) {
+              await historyCoordinator.runExclusive(testId, async () => {
+                if (!pendingTestIds.has(testId)) return;
+                try {
+                  const hist = await extractHistoryResultFromPage(page, historyUrl, { timeoutMs: 10000 });
+                  if (hist.answers.length) {
+                    const existing = loadTestCache(testId);
+                    const merged = mergeAnswerLists(existing.answers || [], hist.answers);
+                    saveTestCache(testId, existing.questions || [], merged, { historyComplete: hist.ok });
+                    console.log(`    -> Lấy được ${hist.answers.length} đáp án xác minh từ History của ${label} (tổng cache: ${merged.length} câu${hist.ok ? ' — ĐỦ 100%, dùng luôn cho các acc còn lại!' : ' — một phần'})`);
+                    if (hist.ok) pendingTestIds.delete(testId);
+                  }
+                } catch (_noHistoryYet) {}
+              });
+            }
+          }
+        }
+        vaultUpdates.push({
+          username: account.username,
+          patch: { lastLoginAt: new Date().toISOString(), lastLoginOk: true, lastError: null }
+        });
+
+        const hasActionable = !options.scanOnly && options.links.some(url => {
+          const tid = testIdFromUrl(url);
+          const st = tid ? perTestStatus.get(tid) : null;
+          if (!st || st.inaccessible) return false;
+          if (st.completed && st.score !== null && st.score >= 9.999) return false;
+          return true;
+        });
+        if (options.keepSessions && hasActionable) {
+          sessionsByAccount.set(accountKey, { browserContext, page });
+          kept = true;
+        }
+      } catch (error) {
+        console.warn(`  [Quét] ${label}: lỗi (${error.message})`);
+      } finally {
+        if (!kept) await browserContext.close().catch(() => {});
+      }
+    });
+  } finally {
+    for (const item of vaultUpdates) {
+      try {
+        accountVault.updateAccountStatus(item.username, item.patch, { vaultFile: options.vaultFile });
+      } catch (_vaultStatusErr) {}
+    }
+    if (ownBrowser) await browser.close();
+  }
+
+  return { statusByAccount, pendingTestIds, sessionsByAccount };
+}
+
+async function processTest(page, url, context) {
+  const testId = testIdFromUrl(url);
+  const log = msg => console.log(context.logPrefix ? `${context.logPrefix}${msg}` : msg);
+  log(`\n[${context.index}/${context.total}] Mở ${url}`);
+
+  if (context.exportPromptOnly && testId && context.exportedPromptTests?.has(testId)) {
+    log(`  SKIP: đã xuất prompt cho bài ${testId} ở tài khoản trước (tránh mở bài mới làm chạy đồng hồ).`);
+    return { url, ok: true, skipped: true, reason: 'prompt-already-exported' };
+  }
+
+  const cachedCompletion = !context.force && testId && context.accountCache.data.tests?.[testId];
+  if (cachedCompletion?.completed) {
+    log(`  SKIP: tài khoản này đã làm bài ${testId} theo cache${cachedCompletion.score !== null ? ` (${cachedCompletion.score} điểm)` : ''}.`);
+    return { url, ok: true, skipped: true, reason: 'account-cache', score: cachedCompletion.score ?? null };
+  }
+
+  const preStatus = testId && context.preScanStatus?.get(testId);
+  if (preStatus?.inaccessible) {
+    const reason = preStatus.message || 'Không thể truy cập vào bài tập';
+    log(`  LỖI/BỎ QUA (từ quét trước): ${reason}.`);
+    return { url, ok: false, inaccessible: true, error: reason };
+  }
+
+  if (context.reusedSession && context.index === 1 && sameUrlPath(page.url(), url) && !(await isLoginPage(page))) {
+    context.loginVerified = true;
+  } else {
+    await ensureLoggedInForUrl(page, url, context.credentials);
+    context.loginVerified = true;
+  }
+
+  let existingStatus = await inspectTestStatus(page);
+  if (existingStatus.inaccessible) {
+    await sleep(1200);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await waitForRouteToSettle(page);
+    existingStatus = await inspectTestStatus(page);
+  }
+  if (existingStatus.inaccessible) {
+    const reason = existingStatus.message || 'Không thể truy cập vào bài tập';
+    log(`  LỖI/BỎ QUA: ${reason} (tài khoản không có quyền hoặc không được giao bài này).`);
+    return { url, ok: false, inaccessible: true, error: reason, finalUrl: page.url() };
+  }
+  let historyAnswers = [];
+  let visitedHistory = false;
+  const existingTestCache = loadTestCache(testId);
+  if (existingTestCache.historyComplete !== true && (existingStatus.completed || existingStatus.hasHistoryLink || existingStatus.inProgress)) {
+    const historyUrl = historyUrlForTest(url);
+    if (historyUrl) {
+      visitedHistory = true;
+      try {
+        const hist = await extractHistoryResultFromPage(page, historyUrl, {
+          timeoutMs: existingStatus.inProgress ? 10000 : 30000
+        });
+        if (hist.answers.length) {
+          historyAnswers = hist.answers;
+          const merged = mergeAnswerLists(existingTestCache.answers || [], hist.answers);
+          saveTestCache(testId, existingTestCache.questions || [], merged, { historyComplete: hist.ok });
+          log(`  Đã tự lấy và cache ${hist.answers.length} đáp án${hist.ok ? '' : ' (một phần đã xác minh)'} từ ${historyUrl}`);
+        } else if (!hist.ok && hist.error) {
+          console.warn(`${context.logPrefix || ''}  Không lấy được đáp án History: ${hist.error}`);
+        }
+      } catch (error) {
+        if (!existingStatus.inProgress) {
+          console.warn(`${context.logPrefix || ''}  Không lấy được đáp án History: ${error.message}`);
+        }
+      }
+    }
+  }
+
   if (existingStatus.completed && existingStatus.score !== null && existingStatus.score >= 9.999) {
     markAccountCompleted(context.accountCache, testId, { score: existingStatus.score, url });
-    console.log(`  SKIP: tài khoản đã đạt ${existingStatus.score} điểm, không làm lại.`);
+    log(`  SKIP: tài khoản đã đạt ${existingStatus.score} điểm, không làm lại.`);
     return { url, ok: true, skipped: true, reason: 'perfect-score', score: existingStatus.score, finalUrl: page.url() };
   }
 
-  let historyAnswers = [];
-  const existingTestCache = loadTestCache(testId);
-  if (existingStatus.completed && !(existingTestCache.answers || []).length) {
-    const historyUrl = historyUrlForTest(url);
-    try {
-      historyAnswers = await extractHistoryAnswersFromPage(page, historyUrl);
-      saveTestCache(testId, [], historyAnswers);
-      console.log(`  Đã tự lấy và cache ${historyAnswers.length} đáp án từ ${historyUrl}`);
-    } catch (error) {
-      console.warn(`  Không lấy được đáp án History: ${error.message}`);
-    }
+  if (visitedHistory) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await waitForRouteToSettle(page);
   }
 
   await enterTest(page);
@@ -983,63 +1734,143 @@ async function processTest(page, url, context) {
   const snapshot = { ...prepared.snapshot, questions };
   promptSnapshots.set(questions, snapshot);
   if (!questions.length) throw new Error('Không trích xuất được câu hỏi nào.');
-  console.log(`  Đã đọc ${questions.length} câu.`);
+  log(`  Đã đọc ${questions.length} câu.`);
 
-  const testCache = loadTestCache(testId);
-  let availableAnswers = context.answerBank.concat(testCache.answers || [], historyAnswers);
-  let bank = matchBankAnswers(questions, availableAnswers);
-  if (bank.missing.length && !context.pasteAsked.has(testId || url)) {
-    context.pasteAsked.add(testId || url);
-    const pasted = await askAnswerJsonOrSkip(testId, bank.missing.length);
-    if (pasted?.length) {
-      promptSnapshots.set(bank.missing, snapshot);
-      const enrichedPasted = validateAndEnrichAnswers(pasted, bank.missing);
-      availableAnswers = availableAnswers.concat(enrichedPasted);
-      bank = matchBankAnswers(questions, availableAnswers);
-      console.log(`  JSON vừa dán khớp ${questions.length - bank.missing.length}/${questions.length} câu.`);
-    }
-  }
-
-  let answers = bank.matched;
+  const solveCoordinator = context.solveCoordinator || { runExclusive: (_k, fn) => fn() };
+  const stdinLock = context.stdinCoordinator || { runExclusive: (_k, fn) => fn() };
+  let exportedEarly = null;
   let model = null;
-  if (bank.missing.length) {
-    if (!context.apiKeys.length) {
-      const key = process.env.GEMINI_API_KEY || await askHidden('Gemini API key (không lưu): ');
-      if (key) context.apiKeys.push(key);
+  const answers = await solveCoordinator.runExclusive(testId, async () => {
+    const freshTestCache = loadTestCache(testId);
+    let availableAnswers = context.answerBank.concat(freshTestCache.answers || [], historyAnswers);
+    let bank = matchBankAnswers(questions, availableAnswers);
+    if (bank.matched.length && bank.matched.length < questions.length) {
+      log(`  Cache/Answer bank khớp ${bank.matched.length}/${questions.length} câu; còn thiếu ${bank.missing.length} câu.`);
     }
-    if (!context.apiKeys.length) throw new Error(`Thiếu đáp án cho ${bank.missing.length} câu và chưa có Gemini API key.`);
-    console.log(`  Answer bank khớp ${bank.matched.length}/${questions.length}; gửi ${bank.missing.length} câu còn lại cho Gemini...`);
-    const prompt = buildPrompt(bank.missing, snapshot);
-    const solvedAnswers = [];
-    for (const part of math.splitPrompt(prompt)) {
-      const numbers = [...part.matchAll(/^=== CÂU (\d+) ===/gm)].map(match => Number(match[1]));
-      const batch = bank.missing.filter(q => numbers.includes(q.number));
-      const solved = await callGemini(context.apiKeys, context.models, part, batch);
-      model = solved.model;
-      if (solved.imageCount) console.log(`  Đã gửi kèm ${solved.imageCount} ảnh cho Gemini.`);
-      solvedAnswers.push(...solved.answers);
+
+    let resolved = bank.matched;
+    if (bank.missing.length) {
+      if (context.exportPromptOnly && testId && context.exportedPromptTests?.has(testId)) {
+        exportedEarly = { url, ok: true, skipped: true, reason: 'prompt-already-exported' };
+        return [];
+      }
+      const solveMode = await stdinLock.runExclusive('__stdin__', () => resolveSolveMode(context.mode, {
+        ...context,
+        missingCount: bank.missing.length,
+        totalCount: questions.length
+      }));
+
+      if (solveMode === 'prompt') {
+        const prompt = buildPrompt(bank.missing, snapshot);
+        const promptInfo = exportPromptForExternalAI(prompt, testId, bank.missing);
+        if (context.exportPromptOnly || !process.stdin.isTTY) {
+          if (testId && context.exportedPromptTests) context.exportedPromptTests.add(testId);
+          log(`  Đã xuất prompt cho AI bên ngoài: ${promptInfo.promptFile}${promptInfo.copied ? ' (đã copy clipboard)' : ''}`);
+          log(`  Sau khi có JSON đáp án, chạy: node cli/bulk-runner.js --url ${url} --all-accounts --answers <file-json> --dry-run`);
+          exportedEarly = {
+            url,
+            ok: true,
+            skipped: true,
+            reason: 'prompt-exported',
+            exportedPrompt: promptInfo.promptFile,
+            questions: questions.length,
+            matched: bank.matched.length,
+            missing: bank.missing.length,
+            finalUrl: page.url()
+          };
+          return [];
+        }
+        const pasted = await stdinLock.runExclusive('__stdin__', () => askExternalAnswerPayload(testId, bank.missing.length, promptInfo));
+        if (pasted?.length) {
+          promptSnapshots.set(bank.missing, snapshot);
+          const enrichedPasted = validateAndEnrichAnswers(pasted, bank.missing);
+          availableAnswers = availableAnswers.concat(enrichedPasted);
+          bank = matchBankAnswers(questions, availableAnswers);
+          resolved = bank.matched;
+          log(`  JSON từ AI bên ngoài khớp ${questions.length - bank.missing.length}/${questions.length} câu.`);
+        }
+        if (bank.missing.length) {
+          throw new Error(`Chế độ prompt còn thiếu ${bank.missing.length} câu chưa có đáp án. Prompt đã lưu tại: ${promptInfo.promptFile}`);
+        }
+      } else {
+        if (!context.apiKeys.length) {
+          const key = process.env.GEMINI_API_KEY || await stdinLock.runExclusive('__stdin__', () => askHidden('Gemini API key (không lưu): '));
+          if (key) context.apiKeys.push(key);
+        }
+        if (!context.apiKeys.length) throw new Error(`Thiếu đáp án cho ${bank.missing.length} câu và chưa có Gemini API key.`);
+        log(`  Answer bank khớp ${bank.matched.length}/${questions.length}; gửi ${bank.missing.length} câu còn lại cho Gemini...`);
+        const prompt = buildPrompt(bank.missing, snapshot);
+        const parts = math.splitPrompt(prompt);
+        const solvedAnswers = [];
+        for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+          const part = parts[partIndex];
+          const numbers = [...part.matchAll(/^=== CÂU (\d+) ===/gm)].map(match => Number(match[1]));
+          const batch = bank.missing.filter(q => numbers.includes(q.number));
+          const solved = await callGemini(context.apiKeys, context.models, part, batch, {
+            timeoutMs: context.apiTimeoutMs,
+            batchLabel: parts.length > 1 ? `batch ${partIndex + 1}/${parts.length} (${batch.length} câu)` : `${batch.length} câu`
+          });
+          model = solved.model;
+          if (solved.imageCount) log(`  Đã gửi kèm ${solved.imageCount} ảnh cho Gemini.`);
+          solvedAnswers.push(...solved.answers);
+        }
+        resolved = resolved.concat(validateAndEnrichAnswers(solvedAnswers, bank.missing));
+      }
+    } else {
+      log('  Cache/Answer bank đã khớp toàn bộ câu theo ID/nội dung.');
     }
-    answers = answers.concat(validateAndEnrichAnswers(solvedAnswers, bank.missing));
-  } else {
-    console.log('  Answer bank đã khớp toàn bộ câu theo ID/nội dung.');
-  }
-  answers.sort((a, b) => a.cau - b.cau);
-  const verified = math.validateExam(questions, answers, { snapshotId: snapshot.id, snapshotSignature: snapshot.signature });
-  if (!verified.ok) throw Object.assign(new Error('Không xác minh được toàn bộ đáp án.'), { report: math.matchReport(verified) });
-  saveTestCache(testId, questions, answers);
-  console.log(`  Đã cache ${answers.length} đáp án cho bài ${testId || url}.`);
+
+    resolved.sort((a, b) => a.cau - b.cau);
+    const verified = math.validateExam(questions, resolved, { snapshotId: snapshot.id, snapshotSignature: snapshot.signature });
+    if (!verified.ok) throw Object.assign(new Error('Không xác minh được toàn bộ đáp án.'), { report: math.matchReport(verified) });
+    saveTestCache(testId, questions, resolved);
+    log(`  Đã cache ${resolved.length} đáp án cho bài ${testId || url}.`);
+    return resolved;
+  });
+
+  if (exportedEarly) return exportedEarly;
 
   await runAnswers(page, answers, questions.length);
-  console.log(`  Đã điền và xác nhận ${questions.length}/${questions.length} câu.`);
+  log(`  Đã điền và xác nhận ${questions.length}/${questions.length} câu.`);
 
   if (context.submit) {
     await submitTest(page);
-    const score = await readResultScore(page);
+    const postSubmit = await readPostSubmitResult(page);
+    const score = postSubmit.score;
     markAccountCompleted(context.accountCache, testId, { score, url });
-    console.log(`  Đã nộp bài và thấy trang Kết quả${score !== null ? `: ${score} điểm` : ''}.`);
-    return { url, ok: true, questions: questions.length, submitted: true, score, model, finalUrl: page.url() };
+    const currentCache = loadTestCache(testId);
+    const historyUrl = historyUrlForTest(url);
+    if (historyUrl && !postSubmit.gradingPending && currentCache.historyComplete !== true) {
+      try {
+        const verifiedHistory = await extractHistoryAnswersFromPage(page, historyUrl, {
+          timeoutMs: 12000,
+          skipGotoIfReady: true
+        });
+        if (verifiedHistory?.length) {
+          const merged = mergeAnswerLists(answers, verifiedHistory);
+          saveTestCache(testId, questions, merged, { historyComplete: currentCache.historyComplete });
+        }
+      } catch (_historySyncError) {}
+    }
+    if (score !== null) {
+      log(`  Đã nộp bài và thấy trang Kết quả: ${score} điểm.`);
+    } else if (postSubmit.gradingPending) {
+      log('  Đã nộp bài thành công (Onluyen đang chấm điểm).');
+    } else {
+      log('  Đã nộp bài và thấy trang Kết quả.');
+    }
+    return {
+      url,
+      ok: true,
+      questions: questions.length,
+      submitted: true,
+      score,
+      ...(postSubmit.gradingPending ? { gradingPending: true } : {}),
+      model,
+      finalUrl: page.url()
+    };
   } else {
-    console.log('  Dry-run: đã điền xong, chưa nộp bài.');
+    log('  Dry-run: đã điền xong, chưa nộp bài.');
   }
   return { url, ok: true, questions: questions.length, submitted: context.submit, model, finalUrl: page.url() };
 }
@@ -1054,18 +1885,33 @@ function writeLog(results) {
 }
 
 async function runAccountSession(options) {
+  const accountLabel = options.credentials.label || options.credentials.id || options.credentials.username;
+  const logPrefix = options.concurrent ? `[${accountLabel}] ` : '';
+  const closeExisting = async () => {
+    if (options.existingSession?.browserContext) {
+      await options.existingSession.browserContext.close().catch(() => {});
+    }
+  };
+
+  if (options.accountTotal && !options.concurrent) {
+    console.log(`\n=== Tài khoản [${options.accountIndex}/${options.accountTotal}]: ${accountLabel} (${options.credentials.username}) ===`);
+  } else if (options.accountTotal) {
+    console.log(`${logPrefix}Bắt đầu phiên [${options.accountIndex}/${options.accountTotal}] (${options.credentials.username})`);
+  }
+
   const accountCache = loadAccountCache(options.credentials.username);
-  const allCached = options.links.every(url => {
+  const allCached = !options.force && options.links.every(url => {
     const testId = testIdFromUrl(url);
     return !!testId && !!accountCache.data.tests?.[testId]?.completed;
   });
   if (allCached) {
+    await closeExisting();
     return options.links.map((url, index) => {
       const testId = testIdFromUrl(url);
       const cached = accountCache.data.tests[testId];
-      console.log(`\n[${index + 1}/${options.links.length}] Mở ${url}`);
-      console.log(`  SKIP: tài khoản này đã làm bài ${testId} theo cache${cached.score !== null ? ` (${cached.score} điểm)` : ''}.`);
+      console.log(`${logPrefix}[${index + 1}/${options.links.length}] SKIP ${testId}: đã làm theo cache${cached.score !== null ? ` (${cached.score} điểm)` : ''}.`);
       return {
+        ...(options.credentials.label || options.credentials.id ? { accountAlias: options.credentials.label || options.credentials.id } : {}),
         accountKey: accountCache.key.slice(0, 12),
         url,
         ok: true,
@@ -1075,50 +1921,177 @@ async function runAccountSession(options) {
       };
     });
   }
-  const browser = await puppeteer.launch({
-    executablePath: options.executablePath,
-    headless: options.headless,
-    defaultViewport: null,
-    args: ['--start-maximized']
+  const preScanDone = !options.force && options.links.every(url => {
+    const testId = testIdFromUrl(url);
+    return !!testId && !!options.preScanStatus?.get(testId)?.inaccessible;
   });
-  const page = await browser.newPage();
-  await page.evaluateOnNewDocument(INJECT_SOURCE);
+  if (preScanDone) {
+    await closeExisting();
+    return options.links.map((url, index) => {
+      const testId = testIdFromUrl(url);
+      const st = options.preScanStatus.get(testId);
+      console.log(`${logPrefix}[${index + 1}/${options.links.length}] LỖI/BỎ QUA (từ quét trước): ${st.message || 'Không thể truy cập vào bài tập'}.`);
+      return {
+        ...(options.credentials.label || options.credentials.id ? { accountAlias: options.credentials.label || options.credentials.id } : {}),
+        accountKey: accountCache.key.slice(0, 12),
+        url,
+        ok: false,
+        inaccessible: true,
+        error: st.message || 'Không thể truy cập vào bài tập'
+      };
+    });
+  }
+  if (options.exportPromptOnly && options.links.every(url => options.exportedPromptTests?.has(testIdFromUrl(url)))) {
+    await closeExisting();
+    return options.links.map((url, index) => {
+      const testId = testIdFromUrl(url);
+      console.log(`${logPrefix}[${index + 1}/${options.links.length}] SKIP: đã xuất prompt cho bài ${testId} ở tài khoản trước.`);
+      return {
+        ...(options.credentials.label || options.credentials.id ? { accountAlias: options.credentials.label || options.credentials.id } : {}),
+        accountKey: accountCache.key.slice(0, 12),
+        url,
+        ok: true,
+        skipped: true,
+        reason: 'prompt-already-exported'
+      };
+    });
+  }
+
+  let ownBrowser = null;
+  let browserContext = options.existingSession?.browserContext || null;
+  let page = options.existingSession?.page || null;
+
+  if (!page) {
+    if (options.sharedBrowser) {
+      browserContext = await options.sharedBrowser.createBrowserContext();
+      page = await browserContext.newPage();
+    } else {
+      ownBrowser = await puppeteer.launch({
+        executablePath: options.executablePath,
+        headless: options.headless,
+        defaultViewport: null,
+        args: options.headless ? [] : ['--start-maximized']
+      });
+      page = await ownBrowser.newPage();
+    }
+    await page.evaluateOnNewDocument(INJECT_SOURCE);
+  }
+
   const results = [];
   const context = {
     answerBank: options.answerBank,
     apiKeys: options.apiKeys,
     models: options.models,
-    credentials: options.credentials,
+    credentials: { username: options.credentials.username, password: options.credentials.password },
     accountCache,
+    preScanStatus: options.preScanStatus || null,
+    exportedPromptTests: options.exportedPromptTests || null,
+    solveCoordinator: options.solveCoordinator || null,
+    stdinCoordinator: options.stdinCoordinator || null,
+    reusedSession: !!options.existingSession,
+    logPrefix,
     pasteAsked: new Set(),
     submit: options.submit,
+    force: !!options.force,
+    noPaste: !!options.noPaste,
+    mode: options.mode || 'ask',
+    exportPromptOnly: !!options.exportPromptOnly,
+    apiTimeoutMs: options.apiTimeoutMs || 90000,
+    loginVerified: false,
     index: 0,
     total: options.links.length
   };
+  let loginError = null;
 
   try {
     for (let index = 0; index < options.links.length; index++) {
       context.index = index + 1;
       try {
-        results.push(await processTest(page, options.links[index], context));
+        const res = await processTest(page, options.links[index], context);
+        if (res.reason === 'prompt-exported') {
+          const tid = testIdFromUrl(options.links[index]);
+          if (tid && options.exportedPromptTests) options.exportedPromptTests.add(tid);
+        }
+        results.push(res);
       } catch (error) {
-        console.error(`  LỖI: ${error.message}`);
+        console.error(`${logPrefix}  LỖI: ${error.message}`);
         if (error.report) exportMatchReport(error.report);
+        if (/đăng nhập/i.test(error.message)) loginError = error.message;
         results.push({ url: options.links[index], ok: false, error: error.message, finalUrl: page.url() });
       }
     }
   } finally {
-    await browser.close();
+    if (browserContext) await browserContext.close().catch(() => {});
+    if (ownBrowser) await ownBrowser.close().catch(() => {});
   }
 
-  return results.map(result => ({ accountKey: accountCache.key.slice(0, 12), ...result }));
+  if (options.fromVault && !options.deferVaultUpdate && (context.loginVerified || loginError)) {
+    try {
+      accountVault.updateAccountStatus(options.credentials.username, {
+        lastLoginAt: new Date().toISOString(),
+        lastLoginOk: context.loginVerified && !loginError,
+        lastError: loginError
+      }, { vaultFile: options.vaultFile });
+    } catch (_vaultStatusError) {}
+  }
+
+  const finalResults = results.map(result => ({
+    ...(options.credentials.label || options.credentials.id ? { accountAlias: options.credentials.label || options.credentials.id } : {}),
+    accountKey: accountCache.key.slice(0, 12),
+    ...result
+  }));
+  if (options.deferVaultUpdate && (context.loginVerified || loginError)) {
+    Object.defineProperty(finalResults, '_vaultStatusUpdate', {
+      value: {
+        username: options.credentials.username,
+        patch: {
+          lastLoginAt: new Date().toISOString(),
+          lastLoginOk: context.loginVerified && !loginError,
+          lastError: loginError
+        }
+      },
+      enumerable: false
+    });
+  }
+  return finalResults;
+}
+
+async function selectInteractiveVaultAccounts(vaultOptions) {
+  const accounts = accountVault.listAccounts(vaultOptions);
+  if (!accounts.length) return null;
+  console.log('\nKho tài khoản đã mã hóa:');
+  console.log('  [0] Chạy tất cả tài khoản đang bật');
+  accounts.forEach((acc, index) => {
+    const tag = acc.enabled === false ? ' [TẮT]' : '';
+    console.log(`  [${index + 1}] ${acc.label} (${acc.username})${tag}`);
+  });
+  console.log('  [M] Nhập tài khoản thủ công');
+  const choice = await askLine('Chọn: ');
+  const trimmed = choice.trim().toLowerCase();
+  if (trimmed === 'm' || !trimmed) return null;
+  if (trimmed === '0' || trimmed === 'all') {
+    return accountVault.resolveAccounts([], { ...vaultOptions, all: true });
+  }
+  const indices = trimmed.split(/[,\s]+/).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= accounts.length);
+  if (!indices.length) return null;
+  const selectors = indices.map(n => accounts[n - 1].username);
+  return accountVault.resolveAccounts(selectors, vaultOptions);
+}
+
+function effectiveBatchConcurrency(args = {}, accountCount = 1) {
+  const count = Math.max(1, Number(accountCount) || 1);
+  const requested = Math.max(1, Number(args?.concurrency) || 1);
+  return Math.min(requested, count);
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const links = readLinks(args.links);
+  const rawArgs = parseArgs(process.argv.slice(2));
+  const runnerConfig = loadRunnerConfig(rawArgs.configFile);
+  const args = resolveRunnerOptions(rawArgs, runnerConfig);
+  const links = args.urls.length ? validateLinks(args.urls, '--url') : readLinks(args.links);
   const answerBank = loadAnswerBank(answerFilesFromArgs(args));
-  const geminiPool = loadGeminiPool(args);
+  const geminiArgs = args.configFile ? { ...args, geminiConfigs: [...args.geminiConfigs, args.configFile] } : args;
+  const geminiPool = loadGeminiPool(geminiArgs);
   const apiKeys = geminiPool.keys;
   const models = process.env.GEMINI_MODELS
     ? uniqueStrings(String(process.env.GEMINI_MODELS).split(','))
@@ -1126,32 +2099,144 @@ async function main() {
   const executablePath = chromeExecutable();
   if (!executablePath) throw new Error('Không tìm thấy Chrome hoặc Edge. Có thể đặt biến CHROME_PATH.');
 
-  console.log(`Onluyen Bulk Runner · ${links.length} bài · ${args.submit ? 'TỰ NỘP BÀI' : 'DRY-RUN'}`);
+  console.log(`Onluyen Bulk Runner · ${links.length} bài · ${args.submit ? 'TỰ NỘP BÀI' : 'DRY-RUN'} · Mode: ${args.mode} · ${args.headless ? 'Headless' : 'Headed'} · Song song: ${args.concurrency} luồng`);
   console.log(`Answer bank: ${answerBank.length} đáp án. Mật khẩu và API key không được ghi vào log.`);
   console.log(`Gemini key pool: ${apiKeys.length} key · ${models.length} model${geminiPool.loadedConfigs ? ` · ${geminiPool.loadedConfigs} config ngoài` : ''}.`);
   const allResults = [];
-  let useEnvironmentCredentials = true;
+  const vaultOptions = args.vaultFile ? { vaultFile: args.vaultFile } : {};
 
-  while (true) {
-    const credentials = await askCredentials(useEnvironmentCredentials);
-    useEnvironmentCredentials = false;
-    const sessionResults = await runAccountSession({
-      links,
-      answerBank,
-      apiKeys,
-      models,
-      credentials,
+  let batchAccounts = null;
+  if (args.allAccounts || args.accounts.length) {
+    batchAccounts = accountVault.resolveAccounts(args.accounts, { ...vaultOptions, all: args.allAccounts });
+  } else if (!(process.env.ONLUYEN_USERNAME && process.env.ONLUYEN_PASSWORD)
+    && accountVault.vaultExists(vaultOptions)
+    && process.stdin.isTTY) {
+    batchAccounts = await selectInteractiveVaultAccounts(vaultOptions);
+  }
+
+  if (batchAccounts?.length) {
+    const sharedBrowser = await puppeteer.launch({
       executablePath,
       headless: args.headless,
-      submit: args.submit
+      defaultViewport: null,
+      args: args.headless ? [] : ['--start-maximized']
     });
-    allResults.push(...sessionResults);
-    const passed = sessionResults.filter(result => result.ok).length;
-    console.log(`\nTài khoản hiện tại hoàn tất ${passed}/${sessionResults.length} bài.`);
+    const sessionsByAccount = new Map();
 
-    if (!process.stdin.isTTY) break;
-    const next = await askLine('\n[1] Làm tiếp với tài khoản khác\n[2] Thoát\nChọn: ');
-    if (next.trim() !== '1') break;
+    try {
+      let scanReport = { statusByAccount: new Map(), pendingTestIds: new Set(), sessionsByAccount };
+      if (args.scanOnly || (args.prescan && batchAccounts.length > 1)) {
+        scanReport = await prescanAccountsForHistory({
+          accounts: batchAccounts,
+          links,
+          answerBank,
+          sharedBrowser,
+          concurrency: args.prescanConcurrency,
+          keepSessions: !args.scanOnly,
+          executablePath,
+          headless: args.headless,
+          force: args.force,
+          vaultFile: args.vaultFile,
+          scanOnly: args.scanOnly
+        });
+        if (args.scanOnly) {
+          console.log('\nHoàn tất chế độ quét trước (--scan-only). Chưa mở hay nộp bài mới nào.');
+          return;
+        }
+      }
+
+      const exportedPromptTests = new Set();
+      const solveCoordinator = createSolveCoordinator();
+      const stdinCoordinator = createSolveCoordinator();
+      const effectiveConcurrency = effectiveBatchConcurrency(args, batchAccounts.length);
+      const concurrent = effectiveConcurrency > 1;
+      if (concurrent) {
+        console.log(`\n[Pipeline] Chạy song song ${batchAccounts.length} tài khoản (${effectiveConcurrency} luồng, chung trình duyệt & lock giải đề)...`);
+      }
+
+      const sessionLists = await runWithConcurrency(batchAccounts, effectiveConcurrency, async (credentials, i) => {
+        const key = credentials.username.toLowerCase();
+        const existingSession = scanReport.sessionsByAccount.get(key) || null;
+        if (existingSession) scanReport.sessionsByAccount.delete(key);
+        const sessionResults = await runAccountSession({
+          links,
+          answerBank,
+          apiKeys,
+          models,
+          credentials,
+          fromVault: true,
+          deferVaultUpdate: concurrent,
+          vaultFile: args.vaultFile,
+          sharedBrowser,
+          existingSession,
+          solveCoordinator,
+          stdinCoordinator,
+          concurrent,
+          preScanStatus: scanReport.statusByAccount.get(key) || null,
+          exportedPromptTests,
+          executablePath,
+          headless: args.headless,
+          submit: args.submit,
+          force: args.force,
+          noPaste: args.noPaste,
+          mode: args.mode,
+          exportPromptOnly: args.exportPromptOnly,
+          apiTimeoutMs: args.apiTimeoutMs,
+          accountIndex: i + 1,
+          accountTotal: batchAccounts.length
+        });
+        const passed = sessionResults.filter(result => result.ok).length;
+        console.log(`${concurrent ? `[${credentials.label || credentials.username}] ` : ''}Hoàn tất ${passed}/${sessionResults.length} bài.`);
+        return sessionResults;
+      });
+
+      for (const sessionResults of sessionLists) {
+        allResults.push(...sessionResults);
+        if (sessionResults._vaultStatusUpdate) {
+          try {
+            accountVault.updateAccountStatus(
+              sessionResults._vaultStatusUpdate.username,
+              sessionResults._vaultStatusUpdate.patch,
+              vaultOptions
+            );
+          } catch (_vaultStatusErr) {}
+        }
+      }
+    } finally {
+      for (const sess of sessionsByAccount.values()) {
+        await sess.browserContext?.close().catch(() => {});
+      }
+      await sharedBrowser.close().catch(() => {});
+    }
+  } else {
+    let useEnvironmentCredentials = true;
+
+    while (true) {
+      const credentials = await askCredentials(useEnvironmentCredentials);
+      useEnvironmentCredentials = false;
+      const sessionResults = await runAccountSession({
+        links,
+        answerBank,
+        apiKeys,
+        models,
+        credentials,
+        executablePath,
+        headless: args.headless,
+        submit: args.submit,
+        force: args.force,
+        noPaste: args.noPaste,
+        mode: args.mode,
+        exportPromptOnly: args.exportPromptOnly,
+        apiTimeoutMs: args.apiTimeoutMs
+      });
+      allResults.push(...sessionResults);
+      const passed = sessionResults.filter(result => result.ok).length;
+      console.log(`\nTài khoản hiện tại hoàn tất ${passed}/${sessionResults.length} bài.`);
+
+      if (!process.stdin.isTTY) break;
+      const next = await askLine('\n[1] Làm tiếp với tài khoản khác\n[2] Thoát\nChọn: ');
+      if (next.trim() !== '1') break;
+    }
   }
 
   const logFile = writeLog(allResults);
@@ -1161,6 +2246,19 @@ async function main() {
 }
 
 module.exports = {
+  parseArgs,
+  loadRunnerConfig,
+  resolveRunnerOptions,
+  runWithConcurrency,
+  createSolveCoordinator,
+  effectiveBatchConcurrency,
+  sameUrlPath,
+  validateLinks,
+  chromeExecutable,
+  askLine,
+  askHidden,
+  waitForRouteToSettle,
+  isLoginPage,
   cleanText,
   comparable,
   keysAndModelsFromGeminiConfig,
@@ -1174,11 +2272,20 @@ module.exports = {
   validateAndEnrichAnswers,
   matchBankAnswers,
   enterTest,
+  submitTest,
   login,
   testIdFromUrl,
   historyUrlForTest,
   inspectTestStatus,
+  readResultScore,
+  readPostSubmitResult,
+  extractHistoryResultFromPage,
   extractHistoryAnswersFromPage,
+  prescanAccountsForHistory,
+  mergeAnswerLists,
+  exportPromptForExternalAI,
+  callGemini,
+  runAccountSession,
   loadTestCache,
   saveTestCache,
   loadAccountCache,

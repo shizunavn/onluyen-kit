@@ -64,13 +64,59 @@
     return match?.[1]?.replace(/[−–—﹣－]/g, '-') || null;
   }
 
-  function extractHistoryQuestionAnswer(rootEl) {
-    const qNumber = historyQuestionNumber(rootEl);
-    if (!qNumber) return { error: 'không xác định được số câu' };
-    const questionEl = rootEl.querySelector('.question-name')
+  function historyQuestionPromptElement(rootEl) {
+    return rootEl.querySelector('.question-name')
       || rootEl.querySelector('.question-text')
       || rootEl.querySelector('.content-question')
       || rootEl.querySelector('[class*="question-name"]');
+  }
+
+  function isHistoryQuestionVerifiedCorrect(rootEl) {
+    if (rootEl.classList.contains('correct-wrong')
+        || rootEl.classList.contains('not-answer')
+        || rootEl.querySelector('.question-header.color-wrong, .question-header.color-not-answer')) {
+      return false;
+    }
+    if (rootEl.classList.contains('correct-answer') || rootEl.querySelector('.question-header.color-answer')) {
+      return true;
+    }
+    const headerText = domUtils.cleanText(rootEl.querySelector('.question-header')?.innerText);
+    const scoreMatch = headerText.match(/Điểm(?:\s+số)?\s*:\s*([0-9]+(?:[.,][0-9]+)?)\s*\/\s*([0-9]+(?:[.,][0-9]+)?)/i);
+    if (scoreMatch) {
+      const earned = Number(scoreMatch[1].replace(',', '.'));
+      const max = Number(scoreMatch[2].replace(',', '.'));
+      return Number.isFinite(earned) && Number.isFinite(max) && max > 0 && earned >= max;
+    }
+    return false;
+  }
+
+  function isHistoryOptionSelected(option) {
+    return option.classList.contains('selected')
+      || option.classList.contains('highlighed')
+      || option.classList.contains('active')
+      || option.getAttribute('aria-checked') === 'true'
+      || !!option.querySelector('input:checked, .item-answer.active');
+  }
+
+  function findHistoryMcqCorrectOption(rootEl) {
+    const options = Array.from(rootEl.querySelectorAll('.question-option, .select-item'));
+    const explicit = options.find(option =>
+      option.classList.contains('bg-correct')
+      || option.classList.contains('correct')
+      || Array.from(option.querySelectorAll('.text-answered')).some(label =>
+        domUtils.isVisible(label) && /^(Đáp án đúng|Đáp án học sinh chọn đúng|Correct)$/i.test(domUtils.cleanText(label.innerText))
+      )
+    );
+    if (explicit) return { option: explicit, options };
+    if (!isHistoryQuestionVerifiedCorrect(rootEl)) return { option: null, options };
+    const selected = options.filter(isHistoryOptionSelected);
+    return { option: selected.length === 1 ? selected[0] : null, options };
+  }
+
+  function extractHistoryQuestionAnswer(rootEl) {
+    const qNumber = historyQuestionNumber(rootEl);
+    if (!qNumber) return { error: 'không xác định được số câu' };
+    const questionEl = historyQuestionPromptElement(rootEl);
     const questionText = extract.text(questionEl);
     const questionContent = extract.metadata(questionEl);
     const hasQuestionContent = matcher.hasSourceContent(questionContent);
@@ -143,18 +189,23 @@
       };
     }
 
-    const correctOption = rootEl.querySelector('.question-option.bg-correct') ||
-      Array.from(rootEl.querySelectorAll('.question-option')).find(option =>
-        Array.from(option.querySelectorAll('.text-answered')).some(label =>
-          domUtils.isVisible(label) && /^(Đáp án đúng|Đáp án học sinh chọn đúng)$/i.test(domUtils.cleanText(label.innerText))
-        )
-      );
-    const label = domUtils.cleanText(correctOption?.querySelector('.question-option-label')?.innerText).toUpperCase();
-    if (!/^[A-D]$/.test(label)) return { error: 'không tìm thấy phương án đúng' };
+    const { option: correctOption, options } = findHistoryMcqCorrectOption(rootEl);
+    const label = correctOption ? stepSchool.mcqOptionLabel(correctOption, options.indexOf(correctOption)) : '';
+    if (!/^[A-D]$/.test(label)) {
+      const wrongOrSkipped = rootEl.classList.contains('correct-wrong')
+        || rootEl.classList.contains('not-answer')
+        || rootEl.querySelector('.question-header.color-wrong, .question-header.color-not-answer');
+      return { error: wrongOrSkipped ? 'câu này làm sai/bỏ qua và trang không hiển thị đáp án đúng' : 'không tìm thấy phương án đúng' };
+    }
     const answerText = stepSchool.optionAnswerText(correctOption);
     const answerImages = domUtils.choiceImages(correctOption).map(image => image.src);
     if (!answerText && !answerImages.length) return { error: 'không đọc được nội dung phương án đúng' };
-    const answerContent = extract.metadata(correctOption.querySelector('.question-option-content') || correctOption);
+    const answerContent = extract.metadata(
+      correctOption.querySelector('.question-option-content')
+      || correctOption.querySelector('.option-content')
+      || correctOption.querySelector('label')
+      || correctOption
+    );
     const readable = matcher.toPromptContent(answerContent);
     if (!readable.ok && !answerImages.length) return { error: readable.diagnostics[0]?.reason };
     const hasAnswerContent = matcher.hasSourceContent(answerContent);
@@ -184,13 +235,13 @@
   async function waitForHistoryQuestion(rootEl, timeoutMs = 4000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const formulasReady = [...rootEl.querySelectorAll('.question-option-content, .option-text .fadein')]
+      const formulasReady = [...rootEl.querySelectorAll('.question-option-content, .select-item label, .option-text .fadein')]
         .every(element => matcher.toPromptContent(extract.metadata(element)).ok || domUtils.choiceImages(element).length);
       if (!/Đang tải/i.test(domUtils.cleanText(rootEl.innerText)) &&
-          formulasReady && rootEl.querySelector('.question-option.bg-correct, .question-child .child-content, .hint-content, .answer-input input, input.can-resize-second')) {
+          formulasReady && rootEl.querySelector('.question-option, .select-item, .question-child .child-content, .hint-content, .answer-input input, input.can-resize-second')) {
         return true;
       }
-      await domUtils.sleep(100);
+      await domUtils.sleep(40);
     }
     return false;
   }
@@ -208,9 +259,10 @@
 
     try {
       for (const rootEl of roots) {
-        if (/Đang tải/i.test(domUtils.cleanText(rootEl.innerText))) {
+        const isUnhydrated = !rootEl.querySelector('.question-option, .select-item, .question-child .child-content, .answer-input, .ans-span, .ans-span-second, .hint-content');
+        if (isUnhydrated || /Đang tải/i.test(domUtils.cleanText(rootEl.innerText))) {
           rootEl.scrollIntoView({ block: 'center' });
-          await waitForHistoryQuestion(rootEl);
+          await waitForHistoryQuestion(rootEl, isUnhydrated ? 2000 : 4000);
         }
         const result = extractHistoryQuestionAnswer(rootEl);
         if (result.answer) answers.push(result.answer);
@@ -222,7 +274,10 @@
 
     answers.sort((a, b) => a.cau - b.cau);
     if (failures.length) {
-      throw new Error(`Chưa lấy đủ đáp án (${answers.length}/${roots.length}). ${failures.slice(0, 3).join('; ')}`);
+      throw Object.assign(
+        new Error(`Chưa lấy đủ đáp án (${answers.length}/${roots.length}). ${failures.slice(0, 3).join('; ')}`),
+        { answers }
+      );
     }
     return answers;
   }

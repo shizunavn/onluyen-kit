@@ -42,6 +42,14 @@
     return shortAnswerMatches(rootEl, entry);
   }
 
+  function scrollIntoViewIfNeeded(element) {
+    if (!element?.scrollIntoView) return;
+    const rect = typeof element.getBoundingClientRect === 'function' ? element.getBoundingClientRect() : null;
+    const vh = typeof window !== 'undefined' ? window.innerHeight || document.documentElement?.clientHeight || 0 : 0;
+    if (rect && vh > 0 && rect.top >= 0 && rect.bottom <= vh) return;
+    element.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+  }
+
   function setShortAnswerValue(input, value) {
     const key = value.slice(-1) || '0';
     const pressKey = () => input.dispatchEvent(new KeyboardEvent('keyup', {
@@ -77,7 +85,7 @@
     const canComplete = () => shortAnswerMatches(rootEl, entry)
       && (!ctx?.findCompletionButton || !!ctx.findCompletionButton(entry));
     if (canComplete()) return { ok: true, changed: false };
-    input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollIntoViewIfNeeded(input);
     input.focus();
     pendingShortInputs.set(input, ctx?.getRecordedState ? ctx.getRecordedState() : null);
     setShortAnswerValue(input, value);
@@ -86,7 +94,7 @@
     const ok = await domUtils.waitForCondition(
       canComplete,
       timeoutMs,
-      50,
+      25,
       ctx?.isActive || (() => true)
     );
     return { ok, changed: true };
@@ -106,15 +114,18 @@
       || (!answerButtonBefore && !!(ctx?.findAnswerButton?.()));
     if (isMcqOptionSelected(option)) return { ok: true, changed: false };
 
-    option.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollIntoViewIfNeeded(option);
     const targets = option.matches('.select-item')
       ? [option.querySelector('label'), option.querySelector('input[type="radio"]'), option]
       : [option, option.querySelector('.question-option-content'), option.querySelector('.question-option-label')];
+    const targetList = [...new Set(targets.filter(Boolean))];
 
-    for (const target of [...new Set(targets.filter(Boolean))]) {
-      if (ctx?.assertCurrent) ctx.assertCurrent();
+    for (let index = 0; index < targetList.length; index++) {
+      const target = targetList[index];
+      if (ctx?.assertCurrent && !(ctx.skipFirstAssert && index === 0)) ctx.assertCurrent();
       target.click();
-      if (await domUtils.waitForCondition(registered, 900, 50, ctx?.isActive || (() => true))) {
+      const targetTimeout = index < targetList.length - 1 ? 450 : 900;
+      if (await domUtils.waitForCondition(registered, targetTimeout, 25, ctx?.isActive || (() => true))) {
         return { ok: true, changed: true };
       }
     }
@@ -125,7 +136,7 @@
       radio.checked = true;
       radio.dispatchEvent(new Event('input', { bubbles: true }));
       radio.dispatchEvent(new Event('change', { bubbles: true }));
-      if (await domUtils.waitForCondition(registered, 1200, 50, ctx?.isActive || (() => true))) {
+      if (await domUtils.waitForCondition(registered, 1200, 25, ctx?.isActive || (() => true))) {
         return { ok: true, changed: true };
       }
     }

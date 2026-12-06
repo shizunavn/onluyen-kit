@@ -52,20 +52,54 @@
     return id ? `onluyen_saved_db:${id}` : null;
   }
 
-  async function waitForCondition(predicate, timeoutMs = 12000, intervalMs = 80, guard = () => true) {
+  function waitForNextMutationOrTick(ms) {
+    if (ms <= 16 || typeof MutationObserver !== 'function' || typeof document === 'undefined') {
+      return sleep(ms);
+    }
+    const target = document.body || document.documentElement;
+    if (!target) return sleep(ms);
+    return new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      let mutTimer = null;
+      let observer = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        if (mutTimer !== null) clearTimeout(mutTimer);
+        if (observer) observer.disconnect();
+        resolve();
+      };
+      try {
+        observer = new MutationObserver(() => {
+          if (settled || mutTimer !== null) return;
+          mutTimer = setTimeout(finish, 8);
+        });
+        observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
+      } catch (_error) {
+        observer = null;
+      }
+      timer = setTimeout(finish, ms);
+    });
+  }
+
+  async function waitForCondition(predicate, timeoutMs = 12000, intervalMs = 30, guard = () => true) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (!guard()) return false;
       if (predicate()) return true;
-      await sleep(intervalMs);
+      const waitMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
+      if (waitMs <= 0) break;
+      await waitForNextMutationOrTick(waitMs);
     }
-    return false;
+    return Boolean(guard() && predicate());
   }
 
   async function waitForConditionQuiet(predicate, {
     quietMs = 250,
     timeoutMs = 15000,
-    intervalMs = 60,
+    intervalMs = 30,
     guard = () => true,
     immediateIf = null
   } = {}) {
@@ -77,11 +111,17 @@
       if (value) {
         if (immediateIf && immediateIf(value)) return value;
         if (confirmedAt === null) confirmedAt = Date.now();
-        if (Date.now() - confirmedAt >= Math.max(0, quietMs - 20)) return value;
+        const remainingQuiet = Math.max(0, quietMs - 20) - (Date.now() - confirmedAt);
+        if (remainingQuiet <= 0) return value;
+        const waitMs = Math.min(intervalMs, remainingQuiet, Math.max(0, deadline - Date.now()));
+        if (waitMs > 0) await waitForNextMutationOrTick(waitMs);
+        continue;
       } else {
         confirmedAt = null;
       }
-      await sleep(intervalMs);
+      const waitMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
+      if (waitMs <= 0) break;
+      await waitForNextMutationOrTick(waitMs);
     }
     return null;
   }
@@ -89,6 +129,8 @@
   function createDebugLogger(storageKey = 'onluyen_bot_debug_log', maxLines = 400) {
     let lines = [];
     let loaded = false;
+    let dirty = false;
+    let flushTimer = null;
     let writeChain = Promise.resolve();
 
     function storageApi() {
@@ -143,9 +185,27 @@
       }
     }
 
+    function flush() {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (!dirty) return writeChain;
+      dirty = false;
+      return enqueueWrite(async () => {
+        await ensureLoaded();
+        await writeStorage(lines.slice(-maxLines).join('\n'));
+      });
+    }
+
     function clear() {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
       lines = [];
       loaded = true;
+      dirty = false;
       return enqueueWrite(() => writeStorage(''));
     }
 
@@ -153,25 +213,28 @@
       const line = `${new Date().toISOString()} ${text}`;
       lines.push(line);
       if (lines.length > maxLines) lines = lines.slice(-maxLines);
-      return enqueueWrite(async () => {
-        await ensureLoaded();
-        await writeStorage(lines.slice(-maxLines).join('\n'));
-      });
+      dirty = true;
+      if (flushTimer === null) {
+        flushTimer = setTimeout(() => { flushTimer = null; flush(); }, 150);
+      }
+      return writeChain;
     }
 
     async function begin(total) {
       await clear();
-      return log(`bắt đầu › tổng ${total} câu`);
+      log(`bắt đầu › tổng ${total} câu`);
+      return flush();
     }
 
     async function read() {
+      await flush();
       await writeChain;
       await ensureLoaded();
       if (lines.length) return lines.join('\n');
       return readStorage();
     }
 
-    return { begin, log, read, clear };
+    return { begin, log, read, clear, flush };
   }
 
   function normalizeImageSource(value, baseHref) {

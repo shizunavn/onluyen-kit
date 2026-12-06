@@ -1621,6 +1621,116 @@ function trueFalseRow(key, text, token) {
     assert.deepEqual(JSON.parse(historyResult.json), historyResult.answers);
     await historyPage.close();
 
+    const mathplayHistoryPage = await mount(browser, `
+      <div id="ans-student-0" class="question-content correct-answer">
+        <div class="question-header color-answer">
+          <span class="question-header-item">Câu 1</span>
+          <span class="question-header-item"> | #13257386</span>
+          <span class="question-header-item"> (Điểm số: 0,24 / 0,24) </span>
+        </div>
+        <app-view-question-option id="ques-student-1">
+          <div class="template-24 template-default">
+            <app-question-mathplay-renderer>
+              <app-dynamic-html><div class="fadein">
+                <div class="title">Mark the letter A, B, C or D</div>
+                <div class="content"><div class="text-small">a. Emma: Hi.</div></div>
+                <div class="list-selection vertical-sort">
+                  <div class="select-item"><input type="radio" id="mathplay-answer-1" name="answer-1-"><span class="number-item">a</span><label for="mathplay-answer-1">a - b - c - d - e</label></div>
+                  <div class="select-item"><input type="radio" id="mathplay-answer-2" name="answer-1-"><span class="number-item">b</span><label for="mathplay-answer-2">a - d - e - c - b</label></div>
+                  <div class="select-item"><input type="radio" id="mathplay-answer-3" name="answer-1-"><span class="number-item">c</span><label for="mathplay-answer-3">c - a - d - b - e</label></div>
+                  <div class="select-item"><input type="radio" id="mathplay-answer-4" name="answer-1-" checked><span class="number-item">d</span><label for="mathplay-answer-4">b - e - a - c - d</label></div>
+                </div>
+              </div></app-dynamic-html>
+            </app-question-mathplay-renderer>
+          </div>
+        </app-view-question-option>
+      </div>`);
+    const mathplayHistoryResult = await send(mathplayHistoryPage, { action: 'OL_GET_HISTORY_ANSWERS' });
+    assert.equal(mathplayHistoryResult.ok, true, mathplayHistoryResult.error);
+    assert.equal(mathplayHistoryResult.count, 1);
+    assert.equal(mathplayHistoryResult.answers[0].cau, 1);
+    assert.equal(mathplayHistoryResult.answers[0].id, '13257386');
+    assert.equal(mathplayHistoryResult.answers[0].dap_an, 'D');
+    assert.equal(mathplayHistoryResult.answers[0].noi_dung_dap_an, 'b - e - a - c - d');
+    assert.equal(mathplayHistoryResult.answers[0].noi_dung_cau_hoi, undefined);
+    assert.equal(mathplayHistoryResult.answers[0].math_content.question, undefined);
+    await mathplayHistoryPage.close();
+
+    // Importing History JSON without noi_dung_cau_hoi OR without [Đoạn tư liệu: ...] prefix against a live reading-passage exam must match cleanly
+    const matcher = require('../core/matcher');
+    const extract = require('../core/content-extract');
+    const materialImportCheck = matcher.validateExam(
+      [{
+        number: 1,
+        sourceId: '13257386',
+        answerType: 'MCQ',
+        prompt: '[Đoạn tư liệu: Long passage context...]\nMark the letter A, B, C or D',
+        math_content: {
+          version: 1,
+          question: extract.combine('[Đoạn tư liệu:', '<p>Long passage context...</p>', ']', '<p>Mark the letter A, B, C or D</p>')
+        },
+        choices: [
+          { label: 'A', text: 'a - b - c - d - e', math_content: extract.metadata('a - b - c - d - e') },
+          { label: 'B', text: 'a - d - e - c - b', math_content: extract.metadata('a - d - e - c - b') },
+          { label: 'C', text: 'c - a - d - b - e', math_content: extract.metadata('c - a - d - b - e') },
+          { label: 'D', text: 'b - e - a - c - d', math_content: extract.metadata('b - e - a - c - d') }
+        ]
+      }, {
+        number: 6,
+        sourceId: '13257517',
+        answerType: 'MCQ',
+        prompt: '[Đoạn tư liệu: Reading cloze text]\nBlank numbered (1)',
+        math_content: {
+          version: 1,
+          question: extract.combine('[Đoạn tư liệu:', '<p>Reading cloze text</p>', ']', '<p>Blank numbered (1)</p>')
+        },
+        choices: [
+          { label: 'A', text: 'make', math_content: extract.metadata('make') },
+          { label: 'B', text: 'take', math_content: extract.metadata('take') }
+        ]
+      }],
+      [
+        mathplayHistoryResult.answers[0],
+        { cau: 6, id: '13257517', loai: 'MCQ', dap_an: 'B', noi_dung_cau_hoi: 'Blank numbered (1)', noi_dung_dap_an: 'take' }
+      ],
+      { mode: 'strict' }
+    );
+    assert.equal(materialImportCheck.ok, true, materialImportCheck.issues.map(i => i.reason).join('; '));
+
+    const mismatchMaterialCheck = matcher.validateExam(
+      [{
+        number: 6,
+        sourceId: '13257517',
+        answerType: 'MCQ',
+        prompt: '[Đoạn tư liệu: Reading cloze text]\nBlank numbered (1)',
+        math_content: {
+          version: 1,
+          question: extract.combine('[Đoạn tư liệu:', '<p>Reading cloze text</p>', ']', '<p>Blank numbered (1)</p>')
+        },
+        choices: [
+          { label: 'A', text: 'make', math_content: extract.metadata('make') },
+          { label: 'B', text: 'take', math_content: extract.metadata('take') }
+        ]
+      }],
+      [{ cau: 6, id: '13257517', loai: 'MCQ', dap_an: 'B', noi_dung_cau_hoi: 'Completely different question text', noi_dung_dap_an: 'take' }],
+      { mode: 'strict' }
+    );
+    assert.equal(mismatchMaterialCheck.ok, false);
+    assert.equal(mismatchMaterialCheck.issues[0].code, 'QUESTION_ID_CONFLICT');
+
+    const wrongMathplayHistoryPage = await mount(browser, `
+      <div id="ans-student-0" class="question-content correct-wrong">
+        <div class="question-header color-wrong">Câu 1 | #13257387 (Điểm số: 0 / 0,24)</div>
+        <div class="template-24 template-default">
+          <div class="select-item"><input type="radio" id="w-1" name="w-" checked><span class="number-item">a</span><label for="w-1">Wrong option</label></div>
+          <div class="select-item"><input type="radio" id="w-2" name="w-"><span class="number-item">b</span><label for="w-2">Other option</label></div>
+        </div>
+      </div>`);
+    const wrongMathplayResult = await send(wrongMathplayHistoryPage, { action: 'OL_GET_HISTORY_ANSWERS' });
+    assert.equal(wrongMathplayResult.ok, false);
+    assert.match(wrongMathplayResult.error, /làm sai\/bỏ qua/);
+    await wrongMathplayHistoryPage.close();
+
     const apiPage = await mount(browser, '<main>API fixture</main>');
     const fullPayload = {
       questions: [

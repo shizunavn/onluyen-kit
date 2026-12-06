@@ -13,3 +13,5 @@ gemini-config.path
 tmp-*
 tests/tmp-*
 dist/
+vault/
+*.vault.json

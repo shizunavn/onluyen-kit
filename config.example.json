@@ -1,0 +1,9 @@
+{
+  "headless": true,
+  "concurrency": 3,
+  "prescan": true,
+  "prescanConcurrency": 3,
+  "mode": "ask",
+  "apiTimeoutSec": 90,
+  "geminiApiKeys": []
+}

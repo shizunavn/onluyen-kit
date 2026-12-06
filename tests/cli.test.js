@@ -3,23 +3,41 @@ const visiblePrompt = value => value.replace(/\\\(([^]*?)\\\)/g, (_m, raw) => re
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
 const puppeteer = require('puppeteer');
+const accountVault = require('../cli/account-vault');
+const cliMenu = require('../cli/menu');
 const {
+  parseArgs,
+  loadRunnerConfig,
+  resolveRunnerOptions,
+  runWithConcurrency,
+  createSolveCoordinator,
+  effectiveBatchConcurrency,
+  sameUrlPath,
   comparable,
   keysAndModelsFromGeminiConfig,
   parseJsonArray,
   parseApiQuestions,
   buildPrompt,
   getQuestions,
+  prepareExam,
   geminiImageParts,
   validateAndEnrichAnswers,
   matchBankAnswers,
   enterTest,
+  submitTest,
   login,
   testIdFromUrl,
   historyUrlForTest,
   inspectTestStatus,
-  extractHistoryAnswersFromPage
+  readResultScore,
+  readPostSubmitResult,
+  extractHistoryResultFromPage,
+  extractHistoryAnswersFromPage,
+  mergeAnswerLists,
+  exportPromptForExternalAI
 } = require('../cli/bulk-runner');
 
 assert.equal(comparable(' Trao đổi. '), comparable('trao   đổi'));
@@ -240,6 +258,28 @@ assert.deepEqual(shuffledTf.matched[0].noi_dung_cac_y, {
   b: 'Nhận định thứ nhất'
 });
 
+const clozeQuestion = parseApiQuestions([{ dataStandard: {
+  stepIndex: 0, numberQuestion: 13087125, typeAnswer: 0,
+  languagesData: { vi: {
+    content: '<p>[Đoạn tư liệu: Reading passage...]\nBlank numbered (2)</p>',
+    options: ['communicating', 'exercising', 'singing', 'cleaning'].map(content => ({ content }))
+  } }
+} }]);
+const dedupedBank = matchBankAnswers(clozeQuestion, [
+  { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'A', noi_dung_cau_hoi: clozeQuestion[0].prompt, noi_dung_dap_an: 'communicating' },
+  { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'A', noi_dung_dap_an: 'communicating' }
+]);
+assert.equal(dedupedBank.missing.length, 0);
+assert.equal(dedupedBank.matched.length, 1);
+assert.equal(dedupedBank.matched[0].dap_an, 'A');
+assert.throws(
+  () => matchBankAnswers(clozeQuestion, [
+    { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'A', noi_dung_dap_an: 'communicating' },
+    { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'B', noi_dung_dap_an: 'exercising' }
+  ]),
+  /nhiều đáp án cache cho cùng ID/
+);
+
 (async () => {
   const executablePath = [
     process.env.CHROME_PATH,
@@ -274,6 +314,20 @@ assert.deepEqual(shuffledTf.matched[0].noi_dung_cac_y, {
       ].join(''));
       return;
     }
+    if (request.url.startsWith('/school/test/history/partial-test')) {
+      response.end([
+        '<div id="ans-student-0"><div class="question-header">Câu 1 | #9001</div><div class="question-option bg-correct"><span class="question-option-label">A</span><div class="question-option-content">trao đổi.</div></div></div>',
+        '<div id="ans-student-1"><div class="question-header">Câu 2 | #9003</div><div class="question-option correct-wrong"><span class="question-option-label">B</span><div class="question-option-content">sai rồi.</div></div></div>'
+      ].join(''));
+      return;
+    }
+    if (request.url.startsWith('/school/test/history/late-test')) {
+      response.end([
+        '<div id="ans-student-0"><div class="question-header">Câu 1 | #9001</div><div class="question-option bg-correct"><span class="question-option-label">A</span><div class="question-option-content">trao đổi.</div></div></div>',
+        '<script>setTimeout(() => { const el = document.createElement("div"); el.id = "ans-student-1"; el.innerHTML = \'<div class="question-header">Câu 2 | #9002</div><div class="question-option bg-correct"><span class="question-option-label">B</span><div class="question-option-content">phân phối.</div></div>\'; document.body.appendChild(el); }, 180);</script>'
+      ].join(''));
+      return;
+    }
     response.end('<main id="home">Đã đăng nhập</main>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -291,17 +345,110 @@ assert.deepEqual(shuffledTf.matched[0].noi_dung_cac_y, {
       { cau: 2, id: '9002', loai: 'SHORT', dap_an: '0,03', noi_dung_cau_hoi: 'Điền đáp án thích hợp' }
     ]);
 
+    const completeHistRes = await extractHistoryResultFromPage(page, `http://127.0.0.1:${port}/school/test/history/test-1`);
+    assert.equal(completeHistRes.ok, true);
+    assert.equal(completeHistRes.answers.length, 2);
+
+    const partialHistRes = await extractHistoryResultFromPage(page, `http://127.0.0.1:${port}/school/test/history/partial-test`);
+    assert.equal(partialHistRes.ok, false);
+    assert.equal(partialHistRes.answers.length, 1);
+
+    const partialHistory = await extractHistoryAnswersFromPage(page, `http://127.0.0.1:${port}/school/test/history/partial-test`);
+    assert.equal(partialHistory.length, 1, 'Partial History phải giữ lại các câu đã xác minh đúng thay vì bỏ hết');
+    assert.equal(partialHistory[0].id, '9001');
+
+    const lateHistRes = await extractHistoryResultFromPage(page, `http://127.0.0.1:${port}/school/test/history/late-test`);
+    assert.equal(lateHistRes.ok, true);
+    assert.equal(lateHistRes.answers.length, 2, 'extractHistoryResultFromPage phải chờ DOM render đủ các thẻ History');
+
+    await page.setContent('<main>race test</main>');
+    await page.evaluate(() => {
+      let calls = 0;
+      window.__ONLUYEN_CACHED_QUESTIONS__ = [];
+      window.__CLI_CONTENT_LISTENER__ = (_msg, _sender, reply) => {
+        calls++;
+        window.__prepareCalls = calls;
+        if (calls === 1) {
+          return reply({ ok: false, code: 'PAGE_CHANGED', error: 'Câu 1 #13087103: Nội dung đề API khác nguồn đã đọc. Hãy kiểm tra lại.' });
+        }
+        return reply({
+          ok: true,
+          questions: [{ number: 1, sourceId: '13087103', answerType: 'MCQ', prompt: 'Q1', choices: [{ label: 'A', text: 'opt' }] }],
+          snapshot: { id: 'snap-race', signature: 'sig-race' }
+        });
+      };
+    });
+    const retriedPrepare = await prepareExam(page, { skipDriverInstall: true, rawWaitMs: 20, retryDelayMs: 20 });
+    assert.equal(retriedPrepare.ok, true);
+    assert.equal(await page.evaluate(() => window.__prepareCalls), 2, 'prepareExam phải tự thử lại 1 lần khi gặp PAGE_CHANGED do API về muộn');
+
     await page.setContent('<div class="page-scroll">Bài tập đã được hoàn thành.\nĐiểm số\n10\nChi tiết</div>');
     assert.deepEqual(await inspectTestStatus(page), { completed: true, score: 10 });
 
-    await page.setContent('<div class="btn-test info">Tiếp tục</div>');
+    await page.setContent('<div class="page-scroll">Không thể truy cập vào bài tập</div>');
+    assert.deepEqual(await inspectTestStatus(page), { completed: false, score: null, inaccessible: true, message: 'Không thể truy cập vào bài tập' });
+
+    await page.setContent('<nav aria-label="breadcrumb"><ol class="breadcrumb"><li><a href="#">Làm bài</a></li></ol></nav><div class="btn-test info">Tiếp tục</div>');
     await page.evaluate(() => {
+      window.__breadcrumbClicked = 0;
+      document.querySelector('.breadcrumb a').addEventListener('click', () => __breadcrumbClicked++);
       document.querySelector('.btn-test').addEventListener('click', () => {
         document.body.innerHTML = '<div id="test-step-question"><div class="question-container">Ready</div></div>';
       });
     });
     await enterTest(page);
     assert.ok(await page.$('#test-step-question'), 'CLI không mở được bài từ thẻ div.btn-test');
+    assert.equal(await page.evaluate(() => __breadcrumbClicked), 0, 'enterTest không được bấm nhầm link Làm bài trong breadcrumb');
+
+    await page.setContent('<button class="ng-star-inserted">Nộp Bài</button>');
+    await page.evaluate(() => {
+      document.querySelector('button').addEventListener('click', () => {
+        const dialog = document.createElement('div');
+        dialog.className = 'custom-confirm';
+        dialog.innerHTML = '<button class="btn-submit" disabled>2 Nộp bài</button><button class="btn-continue">Tiếp tục</button>';
+        document.body.appendChild(dialog);
+        const submitBtn = dialog.querySelector('.btn-submit');
+        setTimeout(() => {
+          submitBtn.textContent = 'Nộp bài';
+          submitBtn.disabled = false;
+        }, 350);
+        submitBtn.addEventListener('click', () => {
+          document.body.innerHTML = '<div class="page-scroll">Bài tập đã được hoàn thành.\nĐiểm số\n10</div>';
+        });
+      });
+    });
+    await submitTest(page);
+    assert.deepEqual(await inspectTestStatus(page), { completed: true, score: 10 });
+
+    await page.setContent('<div class="page-scroll"><div class="box-score">10 Điểm</div></div>');
+    assert.equal(await readResultScore(page), 10, 'readResultScore phải đọc được định dạng "10 Điểm" trên trang History');
+
+    await page.setContent('<div class="page-scroll">Điểm số\n9,5</div>');
+    assert.equal(await readResultScore(page), 9.5);
+
+    const pendingStartedAt = Date.now();
+    await page.setContent('<div class="page-scroll">Nộp bài thành công\nBài làm đang được chấm điểm. Em hãy quay lại sau để xem kết quả nhé!</div>');
+    assert.deepEqual(await inspectTestStatus(page), { completed: true, score: null, gradingPending: true });
+    assert.equal(await readResultScore(page), null);
+    assert.deepEqual(await readPostSubmitResult(page, { waitMs: 500, allowReload: false }), { score: null, gradingPending: true });
+    assert.ok(Date.now() - pendingStartedAt < 3000, 'readPostSubmitResult/inspectTestStatus không được treo 15s khi Onluyen đang chấm điểm');
+
+    await page.setContent('<div class="page-scroll"><div class="box-score">10 Điểm</div></div>');
+    assert.deepEqual(await readPostSubmitResult(page, { waitMs: 500 }), { score: 10, gradingPending: false });
+
+    await page.setContent('<button class="ng-star-inserted">Nộp Bài</button>');
+    await page.evaluate(() => {
+      document.querySelector('button').addEventListener('click', () => {
+        const dialog = document.createElement('div');
+        dialog.innerHTML = '<button class="btn-submit">Nộp bài</button>';
+        document.body.appendChild(dialog);
+        dialog.querySelector('.btn-submit').addEventListener('click', () => {
+          document.body.innerHTML = '<div class="page-scroll">Nộp bài thành công\nBài làm đang được chấm điểm.</div>';
+        });
+      });
+    });
+    await submitTest(page);
+    assert.deepEqual(await inspectTestStatus(page), { completed: true, score: null, gradingPending: true });
 
     await page.setContent(`
       <div class="answer-sheet"><div class="option">1</div><div class="option">2</div></div>
@@ -342,7 +489,314 @@ assert.deepEqual(shuffledTf.matched[0].noi_dung_cac_y, {
     await browser.close();
     await new Promise(resolve => server.close(resolve));
   }
-  console.log('OK: CLI login, History mapping, score checks, caching inputs, and /school/test landing entry passed!');
+
+  const parsedCliFlags = parseArgs([
+    '--url', 'https://app.onluyen.vn/school/test/test1,https://app.onluyen.vn/school/test/test2',
+    '--account', 'alice,bob',
+    '--all-accounts',
+    '--auto',
+    '--force',
+    '--submit',
+    '--headless'
+  ]);
+  assert.deepEqual(parsedCliFlags.urls, [
+    'https://app.onluyen.vn/school/test/test1',
+    'https://app.onluyen.vn/school/test/test2'
+  ]);
+  assert.deepEqual(parsedCliFlags.accounts, ['alice', 'bob']);
+  assert.equal(parsedCliFlags.allAccounts, true);
+  assert.equal(parsedCliFlags.noPaste, true);
+  assert.equal(parsedCliFlags.mode, 'ask');
+
+  const parsedPromptMode = parseArgs(['--mode', 'prompt', '--export-prompt-only', '--api-timeout', '45']);
+  assert.equal(parsedPromptMode.mode, 'prompt');
+  assert.equal(parsedPromptMode.exportPromptOnly, true);
+  assert.equal(parsedPromptMode.apiTimeoutMs, 45000);
+  assert.equal(parseArgs(['--api']).mode, 'api');
+  assert.equal(parseArgs(['--scan-only']).scanOnly, true);
+  assert.equal(parseArgs(['--no-prescan']).prescan, false);
+
+  let activeWorkers = 0;
+  let maxActiveWorkers = 0;
+  const concResults = await runWithConcurrency([10, 20, 30, 40, 50], 2, async value => {
+    activeWorkers++;
+    maxActiveWorkers = Math.max(maxActiveWorkers, activeWorkers);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    activeWorkers--;
+    return value * 2;
+  });
+  assert.deepEqual(concResults, [20, 40, 60, 80, 100]);
+  assert.ok(maxActiveWorkers <= 2, `Max active workers exceeded limit: ${maxActiveWorkers}`);
+
+  const coordinator = createSolveCoordinator();
+  let lockActive = 0;
+  let lockOverlap = 0;
+  await Promise.all([1, 2].map(id => coordinator.runExclusive('same-test', async () => {
+    lockActive++;
+    if (lockActive > 1) lockOverlap++;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    lockActive--;
+    return id;
+  })));
+  assert.equal(lockOverlap, 0, 'createSolveCoordinator phải khóa tuần tự cho cùng testId');
+
+  assert.equal(effectiveBatchConcurrency({ mode: 'prompt', concurrency: 3 }, 5), 3);
+  assert.equal(effectiveBatchConcurrency({ mode: 'ask', concurrency: 3 }, 5), 3);
+  assert.equal(effectiveBatchConcurrency({ mode: 'api', concurrency: 4 }, 2), 2);
+  assert.equal(sameUrlPath('https://app.onluyen.vn/school/test/abc?type=0', 'https://app.onluyen.vn/school/test/abc'), true);
+  assert.equal(sameUrlPath('https://app.onluyen.vn/school/test/history/abc', 'https://app.onluyen.vn/school/test/abc?type=0'), false);
+
+  const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onluyen-cfg-test-'));
+  try {
+    const cfgPath = path.join(tmpCfgDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      headless: true,
+      concurrency: 4,
+      prescanConcurrency: 5,
+      mode: 'api',
+      prescan: false,
+      apiTimeoutSec: 60
+    }));
+    const loadedCfg = loadRunnerConfig(cfgPath);
+    const resolvedFromCfg = resolveRunnerOptions(parseArgs([]), loadedCfg);
+    assert.equal(resolvedFromCfg.headless, true);
+    assert.equal(resolvedFromCfg.concurrency, 4);
+    assert.equal(resolvedFromCfg.prescanConcurrency, 5);
+    assert.equal(resolvedFromCfg.mode, 'api');
+    assert.equal(resolvedFromCfg.prescan, false);
+    assert.equal(resolvedFromCfg.apiTimeoutMs, 60000);
+
+    const overridden = resolveRunnerOptions(parseArgs(['--headed', '-j', '2', '--mode', 'prompt']), loadedCfg);
+    assert.equal(overridden.headless, false);
+    assert.equal(overridden.concurrency, 2);
+    assert.equal(overridden.mode, 'prompt');
+  } finally {
+    fs.rmSync(tmpCfgDir, { recursive: true, force: true });
+  }
+
+  const mergedAnswers = mergeAnswerLists(
+    [{ cau: 2, id: '202', dap_an: 'A' }, { cau: 1, id: '201', dap_an: 'B' }],
+    [{ cau: 1, id: '201', dap_an: 'C' }, { cau: 3, id: '203', dap_an: 'D' }]
+  );
+  assert.deepEqual(mergedAnswers, [
+    { cau: 1, id: '201', dap_an: 'C' },
+    { cau: 2, id: '202', dap_an: 'A' },
+    { cau: 3, id: '203', dap_an: 'D' }
+  ]);
+  assert.equal(parsedCliFlags.force, true);
+  assert.equal(parsedCliFlags.submit, true);
+  assert.equal(parsedCliFlags.headless, true);
+
+  const parsedBlocks = accountVault.parseAccountBlocks([
+    'onluyen.vn',
+    '',
+    'Account name',
+    'user1@example.edu.vn',
+    'Site',
+    'https://app.onluyen.vn/login',
+    'Password',
+    'PassWord123!',
+    'Note',
+    'No note added',
+    'onluyen.vn',
+    'Account name',
+    'user2@example.edu.vn',
+    'Site',
+    'https://app.onluyen.vn/login',
+    'Password',
+    'Secret#456',
+    'Note',
+    'Lop 11A'
+  ].join('\n'));
+  assert.equal(parsedBlocks.length, 2);
+  assert.deepEqual(parsedBlocks[0], {
+    username: 'user1@example.edu.vn',
+    password: 'PassWord123!',
+    site: 'https://app.onluyen.vn/login',
+    note: ''
+  });
+  assert.equal(parsedBlocks[1].note, 'Lop 11A');
+
+  const lineParsed = accountVault.parseAccountBlocks('# comment\nalpha@test.vn|pw1|alpha|ghi chu\nbeta@test.vn pw2');
+  assert.equal(lineParsed.length, 2);
+  assert.equal(lineParsed[0].label, 'alpha');
+  assert.equal(lineParsed[1].password, 'pw2');
+
+  const tmpVaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onluyen-vault-test-'));
+  try {
+    const vaultFile = path.join(tmpVaultDir, 'accounts.enc.json');
+    const passphrase = 'master-test-passphrase';
+    accountVault.upsertAccounts(parsedBlocks, { vaultFile, passphrase, keyProtection: 'scrypt' });
+
+    const rawVaultText = fs.readFileSync(vaultFile, 'utf8');
+    assert.doesNotMatch(rawVaultText, /user1@example\.edu\.vn/, 'Vault trên đĩa không được lộ username plaintext');
+    assert.doesNotMatch(rawVaultText, /PassWord123!/, 'Vault trên đĩa không được lộ password plaintext');
+    assert.equal(JSON.parse(rawVaultText).cipher, 'aes-256-gcm');
+
+    assert.throws(
+      () => accountVault.listAccounts({ vaultFile, passphrase: 'wrong-password' }),
+      /Không giải mã được/
+    );
+
+    const listed = accountVault.listAccounts({ vaultFile, passphrase });
+    assert.equal(listed.length, 2);
+    assert.equal(listed[0].password, undefined, 'listAccounts không được trả mật khẩu');
+    assert.equal(listed[0].hasPassword, true);
+
+    accountVault.setAccountEnabled('user2', false, { vaultFile, passphrase });
+    assert.equal(accountVault.resolveAccounts([], { vaultFile, passphrase, all: true }).length, 1);
+    assert.throws(
+      () => accountVault.resolveAccounts(['user2'], { vaultFile, passphrase }),
+      /đang bị tắt/
+    );
+
+    accountVault.setAccountEnabled('user2', true, { vaultFile, passphrase });
+    const resolvedPair = accountVault.resolveAccounts(['user1', 'user2@example.edu.vn'], { vaultFile, passphrase });
+    assert.equal(resolvedPair.length, 2);
+    assert.equal(resolvedPair[0].password, 'PassWord123!');
+
+    accountVault.updateAccountStatus('user1@example.edu.vn', { lastLoginOk: true, lastLoginAt: '2026-12-06T00:00:00.000Z' }, { vaultFile, passphrase });
+    assert.equal(accountVault.listAccounts({ vaultFile, passphrase })[0].lastLoginOk, true);
+
+    const removed = accountVault.removeAccount('user2', { vaultFile, passphrase });
+    assert.equal(removed.username, 'user2@example.edu.vn');
+    assert.equal(accountVault.listAccounts({ vaultFile, passphrase }).length, 1);
+
+    const tamperedEnvelope = JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
+    const badTag = Buffer.from(tamperedEnvelope.authTag, 'base64');
+    badTag[0] ^= 0xff;
+    tamperedEnvelope.authTag = badTag.toString('base64');
+    const tamperedFile = path.join(tmpVaultDir, 'tampered.enc.json');
+    fs.writeFileSync(tamperedFile, JSON.stringify(tamperedEnvelope));
+    assert.throws(
+      () => accountVault.loadVault({ vaultFile: tamperedFile, passphrase }),
+      /Không giải mã được/
+    );
+
+    const rekeyedPass = 'new-master-passphrase';
+    accountVault.rekeyVault({ vaultFile, passphrase, newMode: 'scrypt', newPassphrase: rekeyedPass });
+    assert.throws(() => accountVault.loadVault({ vaultFile, passphrase }), /Không giải mã được/);
+    assert.equal(accountVault.listAccounts({ vaultFile, passphrase: rekeyedPass }).length, 1);
+
+    if (process.platform === 'win32') {
+      const dpapiFile = path.join(tmpVaultDir, 'dpapi.enc.json');
+      accountVault.upsertAccount(
+        { username: 'dpapi@example.vn', password: 'DpapiPassword!1' },
+        { vaultFile: dpapiFile }
+      );
+      const dpapiRaw = fs.readFileSync(dpapiFile, 'utf8');
+      assert.equal(JSON.parse(dpapiRaw).keyProtection, 'dpapi');
+      assert.doesNotMatch(dpapiRaw, /dpapi@example\.vn/);
+      assert.doesNotMatch(dpapiRaw, /DpapiPassword!1/);
+      const roundTripped = accountVault.resolveAccounts([], { vaultFile: dpapiFile, all: true });
+      assert.equal(roundTripped[0].password, 'DpapiPassword!1');
+      const unwrapped = accountVault.dpapiUnprotect(accountVault.dpapiProtect(Buffer.from('dpapi-secret', 'utf8')));
+      assert.equal(unwrapped.toString('utf8'), 'dpapi-secret');
+    }
+
+    const exportedPromptFile = path.join(tmpVaultDir, 'sample-prompt.txt');
+    const promptExportInfo = exportPromptForExternalAI('Prompt test nội dung', 'sample-test', [], {
+      promptFile: exportedPromptFile,
+      skipClipboard: true
+    });
+    assert.equal(promptExportInfo.promptFile, exportedPromptFile);
+    assert.equal(promptExportInfo.copied, false);
+    assert.equal(fs.readFileSync(exportedPromptFile, 'utf8'), 'Prompt test nội dung');
+
+    assert.deepEqual(cliMenu.parseNumberSelection('1,3', 5), [1, 3]);
+    assert.deepEqual(cliMenu.parseNumberSelection('2-4', 5), [2, 3, 4]);
+    assert.deepEqual(cliMenu.parseNumberSelection('1, 2-3, 3', 5), [1, 2, 3]);
+    assert.deepEqual(cliMenu.parseNumberSelection('all', 4), [1, 2, 3, 4]);
+    assert.deepEqual(cliMenu.parseNumberSelection('', 3, { defaultAll: true }), [1, 2, 3]);
+    assert.deepEqual(cliMenu.parseNumberSelection('', 3, { defaultAll: false }), []);
+    assert.throws(() => cliMenu.parseNumberSelection('0', 3), /ngoài phạm vi/);
+    assert.throws(() => cliMenu.parseNumberSelection('9', 3), /ngoài phạm vi/);
+    assert.throws(() => cliMenu.parseNumberSelection('abc', 3), /không hợp lệ/);
+
+    assert.deepEqual(
+      cliMenu.parseLinksInput([
+        '[Ôn luyện](https://app.onluyen.vn/school/test/sample-test-0001)',
+        'https://app.onluyen.vn/school/test/sample-test-0001, https://app.onluyen.vn/practices/abc123.',
+        'https://example.com/ignored'
+      ].join('\n')),
+      [
+        'https://app.onluyen.vn/school/test/sample-test-0001',
+        'https://app.onluyen.vn/practices/abc123'
+      ]
+    );
+
+    assert.deepEqual(
+      cliMenu.buildBulkArgs({
+        urls: ['https://app.onluyen.vn/school/test/t1'],
+        allAccounts: true,
+        mode: 'api',
+        submit: true
+      }),
+      ['--url', 'https://app.onluyen.vn/school/test/t1', '--all-accounts', '--mode', 'api', '--submit']
+    );
+    assert.deepEqual(
+      cliMenu.buildBulkArgs({
+        urls: ['https://app.onluyen.vn/school/test/t1'],
+        accounts: ['a', 'b'],
+        mode: 'prompt',
+        submit: false,
+        force: true
+      }),
+      ['--url', 'https://app.onluyen.vn/school/test/t1', '--account', 'a,b', '--mode', 'prompt', '--dry-run', '--force']
+    );
+    assert.deepEqual(
+      cliMenu.buildBulkArgs({
+        urls: ['https://app.onluyen.vn/school/test/t1'],
+        accounts: ['a'],
+        exportPromptOnly: true
+      }),
+      ['--url', 'https://app.onluyen.vn/school/test/t1', '--account', 'a', '--export-prompt-only', '--dry-run']
+    );
+    assert.deepEqual(
+      cliMenu.buildBulkArgs({
+        urls: ['https://app.onluyen.vn/school/test/t1'],
+        allAccounts: true,
+        scanOnly: true
+      }),
+      ['--url', 'https://app.onluyen.vn/school/test/t1', '--all-accounts', '--scan-only']
+    );
+    assert.deepEqual(
+      cliMenu.buildBulkArgs({
+        linksFile: 'custom-links.txt',
+        allAccounts: true,
+        answersFile: 'ans.json',
+        submit: true,
+        noPrescan: true,
+        headlessOverride: true,
+        concurrency: 4
+      }),
+      ['--links', 'custom-links.txt', '--all-accounts', '--answers', 'ans.json', '--submit', '--no-prescan', '--headless', '--concurrency', '4']
+    );
+
+    const tmpMenuCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onluyen-menu-cfg-'));
+    try {
+      const menuCfgFile = path.join(tmpMenuCfgDir, 'config.json');
+      fs.writeFileSync(menuCfgFile, JSON.stringify({
+        headless: true,
+        concurrency: 2,
+        geminiApiKeys: ['keep-key'],
+        models: { primary: 'gemini-4-hydrogen' }
+      }));
+      const mergedMenuCfg = cliMenu.saveRunnerConfig({ headless: false, concurrency: 4 }, menuCfgFile);
+      assert.equal(mergedMenuCfg.headless, false);
+      assert.equal(mergedMenuCfg.concurrency, 4);
+      assert.deepEqual(mergedMenuCfg.geminiApiKeys, ['keep-key']);
+      assert.deepEqual(mergedMenuCfg.models, { primary: 'gemini-4-hydrogen' });
+      const diskCfg = JSON.parse(fs.readFileSync(menuCfgFile, 'utf8'));
+      assert.deepEqual(diskCfg, mergedMenuCfg);
+    } finally {
+      fs.rmSync(tmpMenuCfgDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpVaultDir, { recursive: true, force: true });
+  }
+
+  console.log('OK: CLI login, History mapping, score checks, encrypted vault, and /school/test landing entry passed!');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

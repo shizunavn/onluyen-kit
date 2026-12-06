@@ -317,7 +317,12 @@ async function updateBotStatus() {
   }
 
   try {
-    const res = await sendToPage({ action: 'OL_PING' });
+    const pingPayload = { action: 'OL_PING' };
+    if (state.status?.examKey && state.status?.dbRevision !== undefined) {
+      pingPayload.knownExamKey = state.status.examKey;
+      pingPayload.knownDbRevision = state.status.dbRevision;
+    }
+    const res = await sendToPage(pingPayload);
     if (!res) return;
     state.status = res;
     const databaseContext = `${state.tab.id}:${res.examKey || savedDbStorageKey(res.url)}`;
@@ -354,7 +359,9 @@ async function updateBotStatus() {
 
     if (res.botRunning) {
       $('progressBox').className = 'progress-box show';
-      $('progressBox').textContent = 'Bot đang tự động điền đáp án...';
+      if (!$('progressBox').textContent) {
+        $('progressBox').textContent = 'Bot đang tự động điền đáp án...';
+      }
     }
     await renderResumeBanner(res.examKey, res.botRunning);
   } catch (err) {
@@ -886,5 +893,10 @@ $('copyFeedback').addEventListener('click', async () => {
 
   // Kiểm tra trạng thái kết nối
   await updateBotStatus();
-  setInterval(updateBotStatus, 1000);
+  let pingTick = 0;
+  setInterval(() => {
+    pingTick++;
+    if (state.status?.botRunning && pingTick % 3 !== 0) return;
+    updateBotStatus();
+  }, 1000);
 })();

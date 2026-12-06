@@ -4,10 +4,17 @@
   "private": true,
   "description": "Onluyen browser extension and local bulk runner",
   "scripts": {
+    "start": "node cli/menu.js",
     "test": "node tests/smoke.test.js && node tests/math-content.test.js && node tests/resilience.test.js && node tests/question-dom.test.js && node tests/cli.test.js && node tests/preflight.test.js && node tests/source-prompt.test.js && node tests/docx.test.js",
     "pack": "node pack-crx.js",
+    "accounts": "node cli/accounts.js",
     "bulk": "node cli/bulk-runner.js --links bulk-tests.txt --submit",
-    "bulk:dry": "node cli/bulk-runner.js --links bulk-tests.txt --dry-run"
+    "bulk:dry": "node cli/bulk-runner.js --links bulk-tests.txt --dry-run",
+    "bulk:all": "node cli/bulk-runner.js --links bulk-tests.txt --all-accounts --submit --headless --auto",
+    "bulk:all:dry": "node cli/bulk-runner.js --links bulk-tests.txt --all-accounts --dry-run --auto",
+    "bulk:all:api": "node cli/bulk-runner.js --links bulk-tests.txt --all-accounts --mode api --dry-run",
+    "bulk:all:prompt": "node cli/bulk-runner.js --links bulk-tests.txt --all-accounts --mode prompt --dry-run",
+    "bulk:scan": "node cli/bulk-runner.js --links bulk-tests.txt --all-accounts --scan-only --headless"
   },
   "dependencies": {
     "puppeteer": "25.0.4"

@@ -45,18 +45,23 @@
 
   function questionNavigationOptions() {
     const all = [...document.querySelectorAll(SIDEBAR_OPTION_SELECTOR)]
-      .filter(el => /^[1-9]\d*$/.test(domUtils.cleanText(el.innerText || el.textContent)));
+      .filter(el => /^[1-9]\d*$/.test(domUtils.cleanText(el.textContent)));
     const visible = all.filter(domUtils.isVisible);
     return visible.length ? visible : all.filter(el => el.isConnected);
   }
 
   function sidebarQuestionNumbers() {
-    return [...new Set(questionNavigationOptions().map(el => Number(domUtils.cleanText(el.innerText || el.textContent))))]
+    return [...new Set(questionNavigationOptions().map(el => Number(domUtils.cleanText(el.textContent))))]
       .sort((a, b) => a - b);
   }
 
   function findSidebarButtonForQuestion(qNumber) {
-    return questionNavigationOptions().find(el => domUtils.cleanText(el.innerText || el.textContent) === String(qNumber)) || null;
+    const label = String(qNumber);
+    const matchesList = [...document.querySelectorAll(SIDEBAR_OPTION_SELECTOR)]
+      .filter(el => domUtils.cleanText(el.textContent) === label);
+    const matched = matchesList.find(domUtils.isVisible) || matchesList.find(el => el.isConnected);
+    if (matched) return matched;
+    return questionNavigationOptions().find(el => domUtils.cleanText(el.innerText || el.textContent) === label) || null;
   }
 
   function hasAnswerSheet() {
@@ -119,6 +124,20 @@
     return !!currentId && !!window.__ONLUYEN_DATABASE_BY_ID__?.get(currentId);
   }
 
+  let lastMaterialHtml = null;
+  let lastMaterialText = '';
+  let lastMaterialMeta = null;
+
+  function readMaterialCached(materialEl) {
+    if (!materialEl) return { text: '', meta: null };
+    const html = materialEl.innerHTML;
+    if (html === lastMaterialHtml) return { text: lastMaterialText, meta: lastMaterialMeta };
+    lastMaterialHtml = html;
+    lastMaterialMeta = extract.metadata(materialEl);
+    lastMaterialText = extract.text(materialEl);
+    return { text: lastMaterialText, meta: lastMaterialMeta };
+  }
+
   function extractVisibleQuestions() {
     const roots = [...document.querySelectorAll(QUESTION_CONTAINER_SELECTORS)];
 
@@ -126,8 +145,11 @@
       .filter(domUtils.isVisible)
       .map((rootEl, index) => {
         const numberText = domUtils.cleanText(rootEl.querySelector('.question-info .num, .question-header .num')?.innerText);
-        const questionPrompt = extract.text(rootEl.querySelector('.question-name'));
-        const materialPrompt = extract.text(rootEl.querySelector('.question-text'));
+        const questionNameEl = rootEl.querySelector('.question-name');
+        const materialEl = rootEl.querySelector('.question-text');
+        const questionPrompt = extract.text(questionNameEl);
+        const material = readMaterialCached(materialEl);
+        const materialPrompt = material.text;
         const prompt = materialPrompt && !questionPrompt.includes(materialPrompt)
           ? domUtils.cleanText(`[Đoạn tư liệu: ${materialPrompt}]\n${questionPrompt}`)
           : questionPrompt || materialPrompt;
@@ -171,8 +193,8 @@
           math_content: {
             version: 1,
             question: materialPrompt
-              ? extract.combine('[Đoạn tư liệu:', rootEl.querySelector('.question-text'), ']', rootEl.querySelector('.question-name'))
-              : extract.metadata(rootEl.querySelector('.question-name') || rootEl.querySelector('.question-text'))
+              ? extract.combine('[Đoạn tư liệu:', material.meta || materialEl, ']', questionNameEl)
+              : extract.metadata(questionNameEl || materialEl)
           }
         };
       })
@@ -333,15 +355,19 @@
 
   function findCompletionButton(answerEntry, validation) {
     const root = getCurrentQuestionRoot();
-    if (!recordedAnswerMatches(root, answerEntry, validation)) return null;
     const answerButton = findAnswerButton();
-    if (answerButton) return answerButton;
+    if (answerButton) {
+      return recordedAnswerMatches(root, answerEntry, validation) ? answerButton : null;
+    }
+    const skipButton = findSkipButton();
+    if (!skipButton) return null;
+    if (!recordedAnswerMatches(root, answerEntry, validation)) return null;
     const input = mathplay.shortAnswerInput(root);
     if (String(answerEntry.type || '').toUpperCase() === 'SHORT' || input) {
       if (questionRecordedState(currentQuestionNumber()) !== true) return null;
       if (input && mathplay.wasEditedWhileDone(input)) return null;
     }
-    return findSkipButton();
+    return skipButton;
   }
 
   function isFinalAnswerRecorded() {
@@ -405,7 +431,7 @@
         return false;
       }
       return [...rootEl.querySelectorAll('.question-option, .select-item, .true-false, .answer-input input[type="text"], input.can-resize-second')].some(domUtils.isVisible);
-    }, timeoutMs, 80, isActive);
+    }, timeoutMs, 25, isActive);
   }
 
   async function collectAllQuestions(ctx) {
@@ -422,15 +448,12 @@
       const api = question.sourceId ? ctx.apiQuestions.find(item => item.sourceId === question.sourceId) : null;
       return ctx.hasCompleteChoices({ ...question, expectedChoiceCount: api?.expectedChoiceCount });
     };
-    const waitRead = async (predicate, timeoutMs) => {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        if (!ctx.isRevisionValid()) return false;
-        if (predicate()) return true;
-        await domUtils.sleep(80);
-      }
-      return false;
-    };
+    const waitRead = (predicate, timeoutMs) => domUtils.waitForCondition(
+      () => !ctx.isRevisionValid() || predicate(),
+      timeoutMs,
+      25,
+      ctx.isRevisionValid
+    ).then(ok => Boolean(ok && ctx.isRevisionValid() && predicate()));
 
     try {
       for (const number of targets) {
@@ -447,7 +470,13 @@
           return completeDomQuestion(current);
         }, 5000);
         ctx.checkContext();
-        if (ready) await domUtils.sleep(120);
+        if (ready) {
+          const settled = extractVisibleQuestions().find(question => question.number === number);
+          const api = settled?.sourceId ? ctx.apiQuestions.find(item => item.sourceId === settled.sourceId) : null;
+          if (settled?.answerType === 'MCQ' && api?.expectedChoiceCount == null) {
+            await domUtils.sleep(40);
+          }
+        }
         ctx.checkContext();
         const current = extractVisibleQuestions().find(question => question.number === number);
         if (!ready || !completeDomQuestion(current)) {
@@ -503,7 +532,7 @@
         ctx.assertCurrent();
         const verified = verifiedLiveMcqChoice(currentMcqChoices(currentRoot), answerEntry, ctx.validation);
         if (!verified) throw new Error(`Câu ${qNum}: nguồn/lựa chọn không còn khớp bản đã xác minh.`);
-        return mathplay.activateMcqOption(verified.element, { ...ctx, findAnswerButton });
+        return mathplay.activateMcqOption(verified.element, { ...ctx, findAnswerButton, skipFirstAssert: true });
       }
     }
 
@@ -540,7 +569,7 @@
       const opened = await domUtils.waitForCondition(() => {
         const currentIdentity = currentQuestionIdentity();
         return !!currentIdentity && currentIdentity !== identityBeforeNavigation && currentQuestionMatches(i);
-      }, 12000, 60, ctx.isActive);
+      }, 12000, 25, ctx.isActive);
       if (!opened) {
         if (!ctx.isActive()) return { stopped: true };
         throw new Error(`Đã bấm câu ${i} nhưng giao diện không chuyển đến câu này.`);
@@ -555,10 +584,9 @@
       throw new Error(`Câu ${i} đã mở nhưng các lựa chọn chưa render xong.${pending ? ` ${pending.reason}.` : ''}`);
     }
 
-    await domUtils.sleep(150);
     if (!ctx.isActive()) return { stopped: true };
 
-    ctx.debugLogger.log(`câu ${i}: mở › id=${currentQuestionSourceId() || 'không'} loại=${answerEntry.type || 'MCQ'} đã làm=${String(questionRecordedState(i))}`);
+    ctx.debugLogger.log(`câu ${i}: mở › id=${currentQuestionSourceId() || 'không'} loại=${answerEntry.type || 'MCQ'}`);
 
     const currentRoot = getCurrentQuestionRoot();
     const hasCountdown = !!currentRoot.querySelector('.submit-bar app-count-down');
@@ -574,13 +602,15 @@
       throw new Error(`Không chọn được đáp án cho câu ${i} (${selectionDebugSummary(currentRoot, answerEntry)}).`);
     }
     ctx.debugLogger.log(selection.changed
-      ? `câu ${i}: đã chọn › ${selectionDebugSummary(getCurrentQuestionRoot(), answerEntry)}`
-      : `câu ${i}: đáp án đã chọn sẵn trên giao diện, không bấm lại › ${selectionDebugSummary(getCurrentQuestionRoot(), answerEntry)}`);
+      ? `câu ${i}: đã chọn`
+      : `câu ${i}: đáp án đã chọn sẵn`);
 
+    const quietMs = selection.changed ? 160 : (questionRecordedState(i) === true ? 60 : 120);
     const answerButton = await domUtils.waitForConditionQuiet(
       () => findCompletionButton(answerEntry, ctx.validation),
       {
-        quietMs: 250,
+        quietMs,
+        intervalMs: 25,
         timeoutMs: hasCountdown || getCurrentQuestionRoot().querySelector('.submit-bar app-count-down') ? 7000 : 4000,
         guard: ctx.isActive,
         immediateIf: button => /^trả lời$/i.test(domUtils.cleanText(button.innerText)) && !isSubmitControlDisabled(button)
@@ -595,7 +625,6 @@
     const skippedRecordedAnswer = /^bỏ qua$/i.test(domUtils.cleanText(answerButton.innerText));
     const completionLabel = skippedRecordedAnswer ? 'Bỏ qua' : 'Trả lời';
     const identityBeforeSubmit = currentQuestionIdentity();
-    ctx.assertLiveQuestion(i);
     answerButton.click();
 
     let confirmed = false;
@@ -607,11 +636,11 @@
             const currentIdentity = currentQuestionIdentity();
             return !!currentIdentity && currentIdentity !== identityBeforeSubmit && currentQuestionMatches(i + 1)
               && (answerEntry.type !== 'SHORT' || questionRecordedState(i) !== false);
-          }, 12000, 60, ctx.isActive)
+          }, 12000, 25, ctx.isActive)
         : await domUtils.waitForCondition(() => (answerEntry.type !== 'SHORT' || questionRecordedState(i) !== false)
             && (isFinalAnswerRecorded() || (skippedRecordedAnswer
               && currentQuestionIdentity() === identityBeforeSubmit && !findAnswerButton(true)
-              && recordedAnswerMatches(getCurrentQuestionRoot(), answerEntry, ctx.validation))), 12000, 60, ctx.isActive);
+              && recordedAnswerMatches(getCurrentQuestionRoot(), answerEntry, ctx.validation))), 12000, 25, ctx.isActive);
     }
 
     if (!confirmed) {

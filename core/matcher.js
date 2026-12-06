@@ -599,8 +599,16 @@
     const allowSnapshotOverrideOnUnsupported = options.allowSnapshotOverrideOnUnsupported ?? (mode === 'bestEffort');
     const issues = [], warnings = [], mappings = [], skipped = [], used = new Set();
     const snapshotQuestions = options.snapshotQuestions || questions;
-    const snapshotValid = !!options.snapshotId && options.snapshotSignature === signature(snapshotQuestions)
-      && questions.every(q => snapshotQuestions.some(full => signature([q]) === signature([full])));
+    let snapshotMatch = false;
+    if (options.snapshotId && options.snapshotSignature === signature(snapshotQuestions)) {
+      if (snapshotQuestions === questions) {
+        snapshotMatch = true;
+      } else {
+        const snapshotSigs = new Set(snapshotQuestions.map(full => signature([full])));
+        snapshotMatch = questions.every(q => snapshotSigs.has(signature([q])));
+      }
+    }
+    const snapshotValid = snapshotMatch;
 
     const add = (q, result, source, label) => {
       const value = readContent(source || '');
@@ -744,8 +752,32 @@
       const savedPrompt = (hasSourceContent(entry.math_content?.question) ? entry.math_content.question : null)
         || entry.noi_dung_cau_hoi || entry.question_text;
       if (hasSourceContent(savedPrompt)) {
-        const result = softCompare(savedPrompt, q.math_content?.question || q.prompt);
-        if (result.status !== 'equal' && !exactSourceMatch(savedPrompt, q.math_content?.question || q.prompt)) {
+        const livePrompt = q.math_content?.question || q.prompt;
+        let result = softCompare(savedPrompt, livePrompt);
+        let promptMatched = result.status === 'equal' || exactSourceMatch(savedPrompt, livePrompt);
+        if (!promptMatched) {
+          let strippedLive = null;
+          if (livePrompt && typeof livePrompt === 'object' && Array.isArray(livePrompt.segments)) {
+            const segs = livePrompt.segments;
+            if (segs[0]?.format === 'text' && /^\s*\[Đoạn tư liệu:/i.test(String(segs[0].raw || ''))) {
+              const closeIdx = segs.findIndex((seg, idx) => idx > 0 && seg?.format === 'text' && /^\s*\]\s*$/.test(String(seg.raw || '')));
+              if (closeIdx > 0 && closeIdx + 1 < segs.length) {
+                strippedLive = { version: 1, segments: segs.slice(closeIdx + 1) };
+              }
+            }
+          } else if (typeof livePrompt === 'string' && /^\s*\[Đoạn tư liệu:/i.test(livePrompt)) {
+            const after = livePrompt.replace(/^\s*\[Đoạn tư liệu:[\s\S]*?\]\s*/i, '');
+            if (after && after !== livePrompt) strippedLive = after;
+          }
+          if (strippedLive && hasSourceContent(strippedLive)) {
+            const subResult = softCompare(savedPrompt, strippedLive);
+            if (subResult.status === 'equal' || exactSourceMatch(savedPrompt, strippedLive)) {
+              result = subResult;
+              promptMatched = true;
+            }
+          }
+        }
+        if (!promptMatched) {
           if (allowSnapshotOverrideOnUnsupported && (result.status === 'unsupported' || result.status === 'incomplete')) {
             warnings.push({
               number: q.number,

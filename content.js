@@ -107,9 +107,15 @@
   let lastMatchReport = null;
   let databaseValidation = null;
   let stagedDatabaseInput = null;
+  let databaseRevision = 0;
+  let cachedExportRef = null;
+  let cachedExportJson = '[]';
   let preflightRunning = false;
   let validationCancelled = false;
   let cachedExportAdvice = null;
+  let lastKnownQuestionCount = 0;
+  let botRunSaveTimer = null;
+  let pendingBotRunRecord = null;
 
   function promptSnapshotStorageKey(key = activeExamKey) {
     return key ? `onluyen_prompt_snapshot:${key}` : null;
@@ -135,6 +141,7 @@
         chrome.storage.local.get(keys, saved => {
           if (revision === examRevision && key === domUtils.examStorageKey()) {
             stagedDatabaseInput = saved?.[key] || null;
+            databaseRevision++;
             const savedSnap = snapKey ? saved?.[snapKey] : null;
             if (!promptSnapshot && savedSnap && savedSnap.key === key && savedSnap.id && savedSnap.signature) {
               promptSnapshot = {
@@ -165,7 +172,10 @@
     databaseValidation = null;
     lastMatchReport = null;
     stagedDatabaseInput = null;
+    databaseRevision++;
     cachedExportAdvice = null;
+    lastKnownQuestionCount = 0;
+    clearBotRun();
     window.__ONLUYEN_RAW_DATA__ = null;
     window.__ONLUYEN_RAW_DATA_SCORE__ = 0;
     parseAndLoadDatabase([]);
@@ -484,7 +494,7 @@
     return null;
   }
 
-  function sameRenderedQuestion(expected, current) {
+  function sameRenderedQuestion(expected, current, expectedSig = null) {
     if (!expected || !current || !hasCompleteChoices(current)) return false;
     const enriched = {
       ...current,
@@ -493,7 +503,7 @@
         idOption: c.idOption ?? expected.choices.find(e => e.label === c.label)?.idOption
       }))
     };
-    return math.signature([expected]) === math.signature([enriched]);
+    return (expectedSig ?? math.signature([expected])) === math.signature([enriched]);
   }
 
   function invalidateExamSnapshot() {
@@ -501,6 +511,8 @@
     examSnapshotContext = null;
     databaseValidation = null;
     cachedExportAdvice = null;
+    lastKnownQuestionCount = 0;
+    clearBotRun();
   }
 
   function summarizeExportAdvice(questions) {
@@ -521,6 +533,9 @@
   }
 
   function getPromptExportAdvice() {
+    if (window.__BOT_RUNNING__) {
+      return cachedExportAdvice?.value || { known: false };
+    }
     const isDocx = adapters.docx.matches();
     const candidates = examSnapshot
       || (isDocx ? adapters.docx.extractVisibleQuestions() : parseQuestionsFromRawAPI())
@@ -737,7 +752,12 @@
   }
 
   function databaseExportJson() {
-    return JSON.stringify(window.__ONLUYEN_DATABASE_EXPORT__ || [], null, 2);
+    const data = window.__ONLUYEN_DATABASE_EXPORT__ || [];
+    if (cachedExportRef !== data) {
+      cachedExportRef = data;
+      cachedExportJson = JSON.stringify(data, null, 2);
+    }
+    return cachedExportJson;
   }
 
   function normalizeComparableText(value) {
@@ -758,6 +778,7 @@
     window.__ONLUYEN_DATABASE_BY_ID__.clear();
     window.__ONLUYEN_DATABASE_BY_PROMPT__.clear();
     window.__ONLUYEN_DATABASE_EXPORT__ = [];
+    databaseRevision++;
     if (!items.length) return 0;
 
     for (const normalizedEntry of prepared) {
@@ -779,12 +800,14 @@
   }
 
   function assertValidatedQuestion(number) {
-    const expected = databaseValidation?.questions.find(q => q.number === number);
+    const expected = databaseValidation?.questionsByNumber?.get(number)
+      || databaseValidation?.questions.find(q => q.number === number);
+    const expectedSig = databaseValidation?.expectedSignatures?.get(number) || null;
     const current = extractStructuredTestQuestions().find(q => q.number === number);
     if (!databaseValidation || databaseValidation.revision !== examRevision || databaseValidation.key !== activeExamKey
         || databaseValidation.sourceContext !== examSnapshotContext
         || databaseValidation.questions.length !== expectedExamTotal(databaseValidation.questions)
-        || !sameRenderedQuestion(expected, current)) {
+        || !sameRenderedQuestion(expected, current, expectedSig)) {
       invalidateExamSnapshot();
       const issue = {
         number,
@@ -808,9 +831,11 @@
     if (databaseValidation.strict) {
       return assertValidatedQuestion(number);
     }
-    const expected = databaseValidation.questions.find(q => q.number === number);
+    const expected = databaseValidation.questionsByNumber?.get(number)
+      || databaseValidation.questions.find(q => q.number === number);
+    const expectedSig = databaseValidation.expectedSignatures?.get(number) || null;
     const current = extractStructuredTestQuestions().find(q => q.number === number);
-    if (!expected || !sameRenderedQuestion(expected, current)) {
+    if (!expected || !sameRenderedQuestion(expected, current, expectedSig)) {
       const issue = {
         number,
         id: current?.sourceId || null,
@@ -908,6 +933,8 @@
             strict,
             signature: math.signature(questions),
             questions,
+            questionsByNumber: new Map(questions.map(q => [q.number, q])),
+            expectedSignatures: new Map(questions.map(q => [q.number, math.signature([q])])),
             mappings: validation.mappings,
             skipped: validation.skipped || [],
             sourceContext: examSnapshotContext,
@@ -989,7 +1016,14 @@
 
   const botRunStorageKey = () => activeExamKey ? `onluyen_bot_run:${activeExamKey}` : null;
 
-  function saveBotRun(record) {
+  function flushBotRun() {
+    if (botRunSaveTimer !== null) {
+      clearTimeout(botRunSaveTimer);
+      botRunSaveTimer = null;
+    }
+    const record = pendingBotRunRecord;
+    pendingBotRunRecord = null;
+    if (!record) return;
     const key = botRunStorageKey();
     if (!key) return;
     try {
@@ -998,7 +1032,23 @@
     } catch (_error) { /* storage không khả dụng: bỏ qua, bot vẫn chạy */ }
   }
 
+  function saveBotRun(record, immediate = false) {
+    pendingBotRunRecord = record;
+    if (immediate || record?.done) {
+      flushBotRun();
+      return;
+    }
+    if (botRunSaveTimer === null) {
+      botRunSaveTimer = setTimeout(flushBotRun, 250);
+    }
+  }
+
   function clearBotRun() {
+    if (botRunSaveTimer !== null) {
+      clearTimeout(botRunSaveTimer);
+      botRunSaveTimer = null;
+    }
+    pendingBotRunRecord = null;
     const key = botRunStorageKey();
     if (!key) return;
     try {
@@ -1091,12 +1141,12 @@
     });
 
     try {
+      persistBotRun(startAt);
       for (let i = startAt; i <= total; i++) {
         if (!isActive()) {
           stopped = true;
           break;
         }
-        persistBotRun(i);
         runtimeSendMessage({
           action: 'BOT_PROGRESS',
           current: i,
@@ -1116,6 +1166,7 @@
           if (!preSkipped) {
             skippedQuestions.push({ number: i, reason: 'Thiếu đáp án khớp trong Database' });
           }
+          persistBotRun(i + 1);
           continue;
         }
 
@@ -1133,7 +1184,6 @@
           completed++;
           persistBotRun(i + 1);
           if (stepRes?.finished) break;
-          await domUtils.sleep(100);
         } catch (err) {
           if (!isActive()) {
             stopped = true;
@@ -1145,6 +1195,8 @@
         }
       }
     } finally {
+      flushBotRun();
+      debugLogger.flush?.();
       if (botRevision === examRevision) window.__BOT_RUNNING__ = false;
     }
 
@@ -1183,11 +1235,15 @@
 
     if (message?.action === 'OL_PING') {
       const hasApiData = !!(window.__ONLUYEN_RAW_DATA__ && window.__ONLUYEN_RAW_DATA__.questions?.length > 0);
-      const qCount = Math.max(
-        apiQuestionCount(),
-        adapters.stepSchool.sidebarQuestionNumbers().length,
-        adapters.docx.matches() ? adapters.docx.extractVisibleQuestions().length : hasApiData ? 0 : extractQuestions().length
-      );
+      const qCount = window.__BOT_RUNNING__ && lastKnownQuestionCount > 0
+        ? lastKnownQuestionCount
+        : Math.max(
+            apiQuestionCount(),
+            adapters.stepSchool.sidebarQuestionNumbers().length,
+            adapters.docx.matches() ? adapters.docx.extractVisibleQuestions().length : hasApiData ? 0 : extractQuestions().length
+          );
+      if (!window.__BOT_RUNNING__ || lastKnownQuestionCount === 0) lastKnownQuestionCount = qCount;
+      const omitDatabase = message.knownExamKey === activeExamKey && message.knownDbRevision === databaseRevision;
       sendResponse({
         ok: true,
         version: readManifestVersion(),
@@ -1196,10 +1252,11 @@
         hasApiData,
         qCount,
         dbSize: window.__ONLUYEN_DATABASE_EXPORT__.length,
+        dbRevision: databaseRevision,
         botRunning: window.__BOT_RUNNING__ || preflightRunning,
         examKey: activeExamKey,
         exportAdvice: getPromptExportAdvice(),
-        databaseJson: stagedDatabaseInput || databaseExportJson()
+        ...(omitDatabase ? {} : { databaseJson: stagedDatabaseInput || databaseExportJson() })
       });
       return false;
     }
@@ -1213,7 +1270,7 @@
     if (message?.action === 'OL_GET_HISTORY_ANSWERS') {
       adapters.history.extractHistoryAnswers()
         .then(answers => sendResponse({ ok: true, count: answers.length, answers, json: JSON.stringify(answers, null, 2) }))
-        .catch(err => sendResponse({ ok: false, error: err.message }));
+        .catch(err => sendResponse({ ok: false, error: err.message, ...(Array.isArray(err?.answers) ? { answers: err.answers } : {}) }));
       return true;
     }
 

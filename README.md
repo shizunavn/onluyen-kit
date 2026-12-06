@@ -87,6 +87,8 @@ Orion trên iOS 17+ chạy được extension Chrome/Firefox ở mức beta. Onl
 
 Dùng để chạy hàng loạt bài kiểm tra qua Puppeteer (**Node.js 22.12+** + Chrome/Edge).
 
+> **Cách nhanh nhất (không cần nhớ cờ CLI):** nhấp đúp [`start.bat`](start.bat) trên Windows hoặc chạy `npm start` (`node cli/menu.js`) để mở menu tiếng Việt điều khiển toàn bộ luồng (làm bài, quét History, quản lý tài khoản mã hóa, chỉnh `config.json`, sửa `bulk-tests.txt`).
+
 ```sh
 npm ci
 
@@ -100,10 +102,31 @@ node cli/bulk-runner.js --links bulk-tests.txt --answers answers.json --dry-run 
 | Tham số | Mặc định | Mô tả |
 | :--- | :--- | :--- |
 | `--links <file>` | `bulk-tests.txt` | Danh sách URL bài thi (mỗi dòng 1 link, `#` để bỏ qua). |
+| `--url <url>` | — | Chạy trực tiếp một hoặc nhiều URL `app.onluyen.vn` (phân cách bằng dấu phẩy hoặc lặp cờ). |
+| `--account <alias>` / `--all-accounts` | — | Chạy tài khoản chỉ định hoặc toàn bộ tài khoản đang bật trong kho mã hóa. |
+| `--vault <file>` | `vault/accounts.enc.json` | Đường dẫn file kho tài khoản đã mã hóa. |
+| `--mode <api\|prompt\|ask>` | `ask` | Chế độ giải khi thiếu đáp án: `api` (Gemini API), `prompt` (xuất prompt cho AI ngoài rồi dán JSON), hoặc `ask` (hỏi lựa chọn). Có viết tắt `--api`, `--prompt`. |
+| `--export-prompt-only` | Tắt | Xuất file prompt + copy clipboard rồi thoát sạch (không chờ dán JSON). |
+| `--scan-only` / `--no-prescan` | Bật quét trước | Khi chạy nhiều tài khoản, mặc định quét chỉ-đọc song song để gom đáp án History từ acc đã làm sẵn; `--scan-only` chỉ quét kiểm tra trạng thái. |
+| `--concurrency <N>` (`-j`) | `2` (hoặc `config.json`) | Số tài khoản chạy song song (tối đa `8`) dùng chung 1 trình duyệt, tái sử dụng session sau khi quét và chia sẻ cache đáp án. |
+| `--config <file>` | `config.json` | File JSON cấu hình `headless` (`true`/`false`), `concurrency`, `prescanConcurrency`, `prescan`, `mode`, `apiTimeoutSec`. Xem [`config.example.json`](config.example.json). |
+| `--api-timeout <sec>` | `90` | Timeout mỗi request Gemini API (giây). |
 | `--answers <files>` | — | File JSON đáp án có sẵn (nhiều file cách nhau bằng dấu phẩy). |
 | `--gemini-config <file>` | `config.json` | File JSON cấu hình `geminiApiKeys` / `paidApiKeys` (hoặc dùng env `GEMINI_API_KEY` / `GEMINI_API_KEYS`). |
 | `--dry-run` / `--submit` | `--dry-run` | `--submit` bật chế độ kiểm tra **Strict** toàn đề trước khi nộp bài cuối. |
+| `--auto` / `--no-paste` | Tắt | Không dừng hỏi dán JSON thủ công, tự dùng cache/History/Gemini. |
+| `--force` | Tắt | Bỏ qua cache bỏ qua local của tài khoản để kiểm tra lại bài trực tiếp. |
 | `--headed` / `--headless` | `--headed` | Hiện hoặc ẩn cửa sổ trình duyệt khi chạy. |
+
+**Quản lý nhiều tài khoản (mã hóa AES-256-GCM + Windows DPAPI):**
+
+```sh
+node cli/accounts.js add                      # Thêm 1 tài khoản (che mật khẩu khi nhập)
+node cli/accounts.js import --stdin           # Nhập nhanh nhiều tài khoản (Account name / Password hoặc user|pass)
+node cli/accounts.js list                     # Liệt kê danh sách (ẩn mật khẩu)
+node cli/accounts.js verify --all --headless  # Kiểm tra đăng nhập đồng loạt
+npm run bulk:all:dry                          # Chạy thử tất cả tài khoản theo bulk-tests.txt
+```
 
 <details>
 <summary>⚙️ Mẫu config.json tối thiểu cho Gemini CLI</summary>
@@ -140,7 +163,7 @@ Chi tiết đặc tả đối chiếu công thức và quy ước phát triển 
 
 - API key, database đáp án và ghi chú được lưu cục bộ trong `chrome.storage.local`.
 - Dữ liệu đề/ảnh chỉ được gửi tới `generativelanguage.googleapis.com` khi bạn kích hoạt tính năng Gemini; không có telemetry hay máy chủ trung gian.
-- `config.json`, `.env`, `cache/`, `logs/` và file tạm `tmp-*` được loại trừ trong [`.gitignore`](.gitignore). Không commit URL bài cá nhân trong `bulk-tests.txt`.
+- `config.json`, `.env`, `vault/`, `cache/`, `logs/` và file tạm `tmp-*` được loại trừ trong [`.gitignore`](.gitignore). Không commit URL bài cá nhân trong `bulk-tests.txt`.
 
 ---
 

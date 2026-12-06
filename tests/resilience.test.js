@@ -510,6 +510,123 @@ for (const mode of ['strict', 'bestEffort']) {
   assert.equal(matcher.softCompare(tfLiveQuestions[0].choices[0].math_content, losslessBmnp).status, 'equal');
   assert.equal(matcher.losslessChoiceText(extract.metadata('60°.'), '60°.'), '60°.');
 
+  // 8. 40-question school/test/step speed, stability, storage-batching & OL_PING payload check
+  const perfBrowser = await puppeteer.launch({ executablePath, headless: true });
+  try {
+    const page = await perfBrowser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', req => req.respond({ status: 200, contentType: 'text/html', body: '<html></html>' }));
+    await page.goto('https://app.onluyen.vn/school/test/step/speed-40');
+    await page.setContent(`
+      <div class="answer-sheet">
+        ${Array.from({ length: 40 }, (_, i) => `<button class="option">${i + 1}</button>`).join('')}
+      </div>
+      <div id="test-step-question"><div class="question-container"></div></div>
+    `);
+    await page.evaluate(() => {
+      window.__messages = [];
+      window.__store = {};
+      window.__storageWrites = 0;
+      window.__smoothScrollCalls = 0;
+      window.__stepTimestamps = [];
+      window.__render40 = n => {
+        const root = document.querySelector('.question-container');
+        root.innerHTML = `
+          <div class="question-info"><div class="num">Câu: ${n} <span>#${8000 + n}</span></div></div>
+          <div class="question-name">Câu hỏi số ${n}: chọn giá trị $${n} + 1$.</div>
+          ${['A', 'B', 'C', 'D'].map((lbl, idx) => `
+            <div class="question-option"><span class="question-option-label">${lbl}</span><div class="question-option-content">$${n + idx}$</div><input type="checkbox"></div>
+          `).join('')}
+          <div class="submit-bar"><button>BỎ QUA</button></div>
+        `;
+        const btn = root.querySelector('.submit-bar button');
+        root.querySelectorAll('.question-option').forEach(opt => opt.addEventListener('click', () => {
+          root.querySelectorAll('input').forEach(inp => { inp.checked = false; });
+          opt.querySelector('input').checked = true;
+          btn.innerText = 'TRẢ LỜI';
+        }));
+        btn.addEventListener('click', () => {
+          if (btn.innerText.trim() !== 'TRẢ LỜI') return;
+          window.__stepTimestamps.push(performance.now());
+          document.querySelectorAll('.answer-sheet .option')[n - 1].classList.add('done');
+          if (n < 40) setTimeout(() => window.__render40(n + 1), 5);
+          else btn.innerText = 'KẾT THÚC';
+        });
+      };
+      document.querySelectorAll('.answer-sheet .option').forEach(b => b.addEventListener('click', () => window.__render40(Number(b.innerText))));
+      window.__render40(1);
+      Element.prototype.scrollIntoView = function (opts) {
+        if (opts && opts.behavior === 'smooth') window.__smoothScrollCalls++;
+      };
+      window.chrome = {
+        runtime: {
+          getURL: () => 'data:text/javascript,',
+          getManifest: () => ({ version: 'test' }),
+          onMessage: { addListener: fn => { window.__listener = fn; } },
+          sendMessage: async msg => { window.__messages.push(msg); }
+        },
+        storage: {
+          local: {
+            get: (_k, cb) => cb(window.__store),
+            set: (val, cb) => {
+              window.__storageWrites++;
+              Object.assign(window.__store, val);
+              if (cb) cb();
+            }
+          }
+        }
+      };
+    });
+    await loadDriverInPage(page);
+    const send = msg => page.evaluate(p => new Promise(resolve => window.__listener(p, {}, resolve)), msg);
+
+    const promptRes = await send({ action: 'OL_GET_AI_PROMPT' });
+    assert.equal(promptRes.ok, true);
+    assert.equal(promptRes.count, 40);
+
+    const answers40 = Array.from({ length: 40 }, (_, i) => ({
+      cau: i + 1,
+      id: String(8001 + i),
+      loai: 'MCQ',
+      dap_an: 'A'
+    }));
+    const t0 = Date.now();
+    const startRes = await send({ action: 'OL_START_BOT', json: JSON.stringify(answers40), strict: true });
+    assert.equal(startRes.ok, true, startRes.error);
+
+    // First ping returns dbRevision; steady-state pings with knownExamKey+knownDbRevision omit databaseJson
+    const ping1 = await send({ action: 'OL_PING' });
+    assert.equal(typeof ping1.databaseJson, 'string');
+    const ping2 = await send({ action: 'OL_PING', knownExamKey: ping1.examKey, knownDbRevision: ping1.dbRevision });
+    assert.equal('databaseJson' in ping2, false, 'Repeated OL_PING with matching revision must omit heavy databaseJson');
+
+    await page.waitForFunction(() => !window.__BOT_RUNNING__, { timeout: 15000 });
+    const elapsedMs = Date.now() - t0;
+    const stats = await page.evaluate(() => {
+      const ts = window.__stepTimestamps;
+      const deltas = ts.slice(1).map((t, idx) => t - ts[idx]);
+      return {
+        done: window.__messages.find(m => m.action === 'BOT_DONE'),
+        storageWrites: window.__storageWrites,
+        smoothScrollCalls: window.__smoothScrollCalls,
+        firstHalfAvg: deltas.slice(0, 19).reduce((a, b) => a + b, 0) / 19,
+        secondHalfAvg: deltas.slice(19).reduce((a, b) => a + b, 0) / Math.max(1, deltas.length - 19),
+        count: ts.length
+      };
+    });
+    assert.equal(stats.count, 40);
+    assert.equal(stats.done?.completed, 40);
+    assert.equal(stats.smoothScrollCalls, 0, 'Must never trigger smooth scrollIntoView on step questions');
+    assert.ok(stats.storageWrites <= 70, `Expected batched storage writes (<= 70), got ${stats.storageWrites}`);
+    assert.ok(elapsedMs < 6000, `40-question step bot took too long: ${elapsedMs}ms`);
+    assert.ok(stats.secondHalfAvg <= stats.firstHalfAvg * 2.2 + 25,
+      `Step speed degraded across 40 questions: firstHalf=${stats.firstHalfAvg.toFixed(1)}ms, secondHalf=${stats.secondHalfAvg.toFixed(1)}ms`);
+
+    await page.close();
+  } finally {
+    await perfBrowser.close();
+  }
+
   console.log('OK: physics symbols, English prose, identity-first soft check, implicit snapshot, Best-Effort isolation, timing & debug logger passed!');
 })().catch(err => {
   console.error(err);
