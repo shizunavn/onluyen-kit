@@ -49,8 +49,7 @@ Mở trang kết quả của một bài đã chấm và bấm Lấy & Sao chép 
 
 Popup có thêm ba mục phụ: Kiểm tra toàn bộ đề / Xuất báo cáo lỗi (so khớp JSON với đề trên trang mà không chọn đáp án), Debug (tải log từng câu của lần chạy gần nhất, không ghi nội dung đề hay đáp án), và tab Ghi chú & Feedback (tạo Prompt Gợi ý kiểu Socratic, xuất đề ra Markdown/JSON và lưu ghi chú cục bộ).
 
-&lt;details&gt;
-&lt;summary&gt;Định dạng JSON đáp án&lt;/summary&gt;
+### Định dạng JSON đáp án
 
 Ưu tiên định dạng object có `snapshot_id` (lấy tự động trong prompt để khóa đúng phiên đề), hoặc mảng `[...]` trực tiếp:
 
@@ -64,8 +63,6 @@ Popup có thêm ba mục phụ: Kiểm tra toàn bộ đề / Xuất báo cáo l
   ]
 }
 ```
-
-&lt;/details&gt;
 
 ## Chạy hàng loạt (CLI & Dashboard)
 
@@ -102,8 +99,7 @@ node cli/accounts.js verify --all --headless  # Kiểm tra đăng nhập đồng
 npm run bulk:all:dry                          # Chạy thử toàn bộ tài khoản theo bulk-tests.txt
 ```
 
-&lt;details&gt;
-&lt;summary&gt;Tham số CLI và mẫu config.json&lt;/summary&gt;
+### Tham số CLI và mẫu config.json
 
 Ví dụ gọi trực tiếp runner:
 
@@ -137,8 +133,6 @@ Mẫu `config.json` tối thiểu cho Gemini CLI:
   "geminiApiKeys": ["YOUR_API_KEY"]
 }
 ```
-
-&lt;/details&gt;
 
 ## Dữ liệu & Quyền riêng tư
 
