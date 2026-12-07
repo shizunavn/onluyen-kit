@@ -12,7 +12,7 @@ Extension chạy trực tiếp bằng JavaScript thuần, không cần cài Node
 
 1. Clone repo hoặc tải file ZIP rồi giải nén.
 2. Mở `chrome://extensions` (hoặc `edge://extensions`) và bật Developer mode.
-3. Chọn Load unpacked, trỏ vào thư mục gốc chứa [`manifest.json`](manifest.json).
+3. Chọn Load unpacked, trỏ vào thư mục gốc chứa `manifest.json`.
 4. Mở bài kiểm tra hoặc luyện tập trên `app.onluyen.vn`, tải lại trang (`F5`), rồi mở popup OnluyenKit.
 
 Khi kéo code mới về, bấm Reload trên trang quản lý extension và `F5` lại tab Onluyen.
@@ -21,7 +21,7 @@ Khi kéo code mới về, bấm Reload trên trang quản lý extension và `F5`
 
 Orion trên iOS 17+ (`>= 1.5.7`) cho phép cài extension từ file cục bộ:
 
-1. Chạy `npm run pack` trên máy tính. Script [pack-crx.js](https://www.google.com/search?q=pack-crx.js) đóng gói các file cần thiết vào `dist/onluyen-kit-<version>.crx` (CRX3 đã ký) và `dist/onluyen-kit-<version>.zip`.
+1. Chạy `npm run pack` trên máy tính. Script `pack-crx.js` đóng gói các file cần thiết vào `dist/onluyen-kit-<version>.crx` (CRX3 đã ký) và `dist/onluyen-kit-<version>.zip`.
 2. Chuyển file `.crx` hoặc `.zip` sang iPhone/iPad, mở Settings -> Extensions trong Orion, bấm `+` và chọn file.
 3. Mở sẵn tab `app.onluyen.vn` (hoặc tải lại tab sau khi bật extension). Ở lần mở popup đầu tiên, chọn Allow cho `app.onluyen.vn`.
 
@@ -85,7 +85,7 @@ npm run bulk:dry
 
 `npm run dashboard` mở giao diện trình duyệt để chạy hoặc dừng runner, theo dõi tiến trình từng tài khoản, sửa `bulk-tests.txt`, quản lý tài khoản và xuất kết quả ra CSV/JSON.
 
-Server chỉ lắng nghe trên `127.0.0.1`, xác thực bằng token một lần qua cookie (`HttpOnly`, `SameSite=Strict`) và bật CSP `default-src 'self'`. Chế độ mặc định là `dry-run`; muốn nộp bài thật phải gõ `NOP` để xác nhận. Giao diện chỉ hiện số lượng Gemini API key và không xuất mật khẩu tài khoản ra ngoài. Đặc tả endpoint xem tại [dashboard/API.md](https://www.google.com/search?q=dashboard/API.md).
+Server chỉ lắng nghe trên `127.0.0.1`, xác thực bằng token một lần qua cookie (`HttpOnly`, `SameSite=Strict`) và bật CSP `default-src 'self'`. Chế độ mặc định là `dry-run`; muốn nộp bài thật phải gõ `NOP` để xác nhận. Giao diện chỉ hiện số lượng Gemini API key và không xuất mật khẩu tài khoản ra ngoài. Đặc tả endpoint xem tại `dashboard/API.md`.
 
 ### Quản lý nhiều tài khoản
 
@@ -117,7 +117,7 @@ node cli/bulk-runner.js --links bulk-tests.txt --answers answers.json --dry-run 
 | `--export-prompt-only` | Tắt | Xuất file prompt và sao chép clipboard rồi thoát, không chờ dán JSON. |
 | `--scan-only` / `--no-prescan` | Bật quét trước | Quét song song để gom đáp án History từ tài khoản đã làm sẵn; `--scan-only` chỉ kiểm tra trạng thái. |
 | `--concurrency <N>` (`-j`) | `2` (hoặc `config.json`) | Số tài khoản chạy song song (tối đa `8`), dùng chung trình duyệt và cache đáp án. |
-| `--config <file>` | `config.json` | File cấu hình `headless`, `concurrency`, `prescanConcurrency`, `prescan`, `mode`, `apiTimeoutSec`. Xem [config.example.json](https://www.google.com/search?q=config.example.json). |
+| `--config <file>` | `config.json` | File cấu hình `headless`, `concurrency`, `prescanConcurrency`, `prescan`, `mode`, `apiTimeoutSec`. Xem `config.example.json`. |
 | `--api-timeout <sec>` | `90` | Timeout (giây) cho mỗi request Gemini API. |
 | `--answers <files>` | (trống) | File JSON đáp án có sẵn (nhiều file cách nhau bằng dấu phẩy). |
 | `--gemini-config <file>` | `config.json` | File chứa `geminiApiKeys` / `paidApiKeys` (hoặc dùng env `GEMINI_API_KEY` / `GEMINI_API_KEYS`). |
@@ -138,30 +138,30 @@ Mẫu `config.json` tối thiểu cho Gemini CLI:
 
 - API key, database đáp án và ghi chú trong extension lưu cục bộ tại `chrome.storage.local`.
 - Nội dung đề và hình ảnh chỉ gửi tới `generativelanguage.googleapis.com` khi bạn bật tính năng giải bằng Gemini; dự án không có telemetry hay server trung gian.
-- `config.json`, `.env`, `vault/`, `cache/`, `logs/`, `dist/` và các file tạm `tmp-*` đã nằm trong [.gitignore](https://www.google.com/search?q=.gitignore). Không commit URL bài thi cá nhân trong `bulk-tests.txt`.
+- `config.json`, `.env`, `vault/`, `cache/`, `logs/`, `dist/` và các file tạm `tmp-*` đã nằm trong `.gitignore`. Không commit URL bài thi cá nhân trong `bulk-tests.txt`.
 
 ## Phát triển & Kiểm thử
 
 | Đường dẫn | Vai trò |
 | :--- | :--- |
-| [core/](https://www.google.com/search?q=core/) | Tiện ích DOM (`dom-utils`), trích xuất đề (`content-extract`), đối chiếu công thức 4 tầng (`matcher`), tạo prompt (`prompt-builder`), Gemini client (`gemini-client`). |
-| [adapters/](https://www.google.com/search?q=adapters/) | Adapter theo từng giao diện Onluyen: `step-school`, `mathplay`, `docx`, `practice`, `history`, `registry`. |
-| [`content.js`](content.js), [`inject.js`](inject.js) | Hook API đề thi trong page context và điều phối quy trình đọc đề/tự điền. |
-| [`background.js`](background.js), [`popup.html`](popup.html), [`popup.js`](popup.js) | Service worker Manifest V3 và giao diện popup. |
-| [cli/bulk-runner.js](https://www.google.com/search?q=cli/bulk-runner.js) | Runner Puppeteer dùng chung lõi trích xuất và khớp đáp án với extension. |
-| [cli/dashboard/](https://www.google.com/search?q=cli/dashboard/), [dashboard/](https://www.google.com/search?q=dashboard/) | HTTP server cục bộ và giao diện web điều khiển runner. |
+| `core/` | Tiện ích DOM (`dom-utils`), trích xuất đề (`content-extract`), đối chiếu công thức 4 tầng (`matcher`), tạo prompt (`prompt-builder`), Gemini client (`gemini-client`). |
+| `adapters/` | Adapter theo từng giao diện Onluyen: `step-school`, `mathplay`, `docx`, `practice`, `history`, `registry`. |
+| `content.js`, `inject.js` | Hook API đề thi trong page context và điều phối quy trình đọc đề/tự điền. |
+| `background.js`, `popup.html`, `popup.js` | Service worker Manifest V3 và giao diện popup. |
+| `cli/bulk-runner.js` | Runner Puppeteer dùng chung lõi trích xuất và khớp đáp án với extension. |
+| `cli/dashboard/`, `dashboard/` | HTTP server cục bộ và giao diện web điều khiển runner. |
 
 ```sh
 npm test                       # Chạy toàn bộ 9 suites (unit + Puppeteer DOM/popup/CLI/DOCX/dashboard)
 node tests/dashboard.test.js   # Chạy riêng suite dashboard (không cần Chrome)
 ```
 
-Đặc tả đối chiếu công thức Toán và quy ước phát triển nằm tại [MATH\_CONTENT.md](https://www.google.com/search?q=MATH_CONTENT.md) và [`AGENTS.md`](AGENTS.md).
+Đặc tả đối chiếu công thức Toán và quy ước phát triển nằm tại `MATH_CONTENT.md` và `AGENTS.md`.
 
 ## Báo lỗi
 
 Mở mục Feedback / Báo lỗi trong extension để sao chép mẫu báo cáo (đính kèm file từ Xuất báo cáo lỗi hoặc Debug đã ẩn thông tin cá nhân) và gửi qua:
 
-- [GitHub Issues](https://github.com/shizunavn/onluyen-kit/issues)
+- GitHub Issues: https://www.google.com/search?q=https://github.com/shizunavn/onluyen-kit/issues
 - Discord: `lam017367`
-- [Facebook](https://www.facebook.com/profile.php%3Fid%3D61591530574387)
+- Facebook: https://www.google.com/search?q=https://www.facebook.com/profile.php%3Fid%3D61591530574387
