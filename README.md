@@ -162,6 +162,6 @@ node tests/dashboard.test.js   # Chạy riêng suite dashboard (không cần Chr
 
 Mở mục Feedback / Báo lỗi trong extension để sao chép mẫu báo cáo (đính kèm file từ Xuất báo cáo lỗi hoặc Debug đã ẩn thông tin cá nhân) và gửi qua:
 
-- [GitHub Issues](https://www.google.com/search?q=https://github.com/shizunavn/onluyen-kit/issues)
+- [GitHub Issues](https://github.com/shizunavn/onluyen-kit/issues)
 - Discord: `lam017367`
-- [Facebook](https://www.google.com/search?q=https://www.facebook.com/profile.php%3Fid%3D61591530574387)
+- [Facebook](https://www.facebook.com/profile.php%3Fid%3D61591530574387)
