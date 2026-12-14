@@ -58,6 +58,7 @@ assert.equal(
 assert.notEqual(comparable('(2;11)'), comparable('[2;11)'));
 assert.notEqual(comparable('x < 2'), comparable('x > 2'));
 assert.deepEqual(parseJsonArray('```json\n[{"cau":1,"dap_an":"A"}]\n```'), [{ cau: 1, dap_an: 'A' }]);
+assert.deepEqual(parseJsonArray('```python\ndef f(): pass\n```\n```json\n[{"cau":1,"dap_an":"A"}]\n```'), [{ cau: 1, dap_an: 'A' }]);
 assert.equal(testIdFromUrl('https://app.onluyen.vn/school/test/6aa4b2bb490a3ba3d2477f7e'), '6aa4b2bb490a3ba3d2477f7e');
 assert.equal(
   historyUrlForTest('https://app.onluyen.vn/school/test/6aa4b2bb490a3ba3d2477f7e'),

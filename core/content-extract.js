@@ -821,7 +821,12 @@
     const bare = /\\right\s*\.$/.test(s) ? s : s.replace(/[.]$/, '');
     const explicitPlainMath = !isValidCalendarDate(bare) && (/^\d+\s*\/\s*\d+\s*(?:\/|\^)/.test(bare) || /\\[A-Za-z]+/.test(bare));
     const hasProseContext = prose || /\s/.test(bare) && Array.from(bare.matchAll(/\p{L}{2,}/gu)).some(m => !functions.has(m[0]) && !/^[A-Z]{1,3}$/.test(m[0]));
-    if (!isValidCalendarDate(bare) && bare && looksMath(bare) && !(prose && /^[A-Za-z]{2,}$/.test(bare) && !/^[A-Z]{1,3}$/.test(bare))
+    // A lone short lowercase word ("def", "sub") carries no math structure:
+    // as a plain segment it canonicalizes to per-letter symbols while the
+    // same word from rendered DOM/HTML canonicalizes to a word token, which
+    // made API-sourced choices mismatch the live guard. Keep it text.
+    const bareLowerWord = /^[a-z]{2,}$/.test(bare) && !functions.has(bare);
+    if (!isValidCalendarDate(bare) && bare && looksMath(bare) && !bareLowerWord && !(prose && /^[A-Za-z]{2,}$/.test(bare) && !/^[A-Z]{1,3}$/.test(bare))
         && (explicitPlainMath || !hasProseContext || canParsePlainSafely(bare))) {
       segments.push({ format: 'plain', raw: bare });
       if (bare !== s) segments.push({ format: 'text', raw: '.' });

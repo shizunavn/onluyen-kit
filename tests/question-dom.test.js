@@ -919,6 +919,59 @@ function trueFalseRow(key, text, token) {
     });
     await transitionPage.close();
 
+    // API bare short lowercase choices ("def"/"sub"): metadata(string) used to
+    // classify them as plain math (per-letter symbols) while DOM extraction
+    // yields text (word token), so the live guard rejected the question even
+    // though the rendered page matched. Snapshot must come from API here.
+    const apiShortWordPage = await mount(browser, `
+      <div class="answer-sheet">
+        <div class="option">1</div>
+      </div>
+      <div id="test-step-question" class="test-step-question">
+        <div class="question-container">
+          <div class="question-info"><div class="num">Câu: 1 <span>#13375339</span></div></div>
+          <div class="question-name"><p>Để bắt đầu định nghĩa một hàm mới trong Python cần từ khóa nào?</p></div>
+          ${['define', 'function', 'def', 'sub'].map((word, index) => `
+          <div class="question-option"><span class="question-option-label">${String.fromCharCode(65 + index)}</span><div class="question-option-content">${word}</div><input type="checkbox"></div>`).join('')}
+          <div class="submit-bar"><button type="button">BỎ QUA</button></div>
+        </div>
+      </div>`);
+    await apiShortWordPage.evaluate(() => {
+      window.__selected = null;
+      document.querySelectorAll('.question-option').forEach(option => {
+        option.addEventListener('click', () => {
+          document.querySelectorAll('.question-option input').forEach(input => { input.checked = false; });
+          option.querySelector('input').checked = true;
+          window.__selected = option.querySelector('.question-option-label').innerText;
+          document.querySelector('.submit-bar button').innerText = 'TRẢ LỜI';
+        });
+      });
+      document.querySelector('.submit-bar button').addEventListener('click', event => {
+        event.currentTarget.innerText = 'KẾT THÚC';
+      });
+      window.__ONLUYEN_RAW_DATA__ = { questions: [{ dataStandard: {
+        numberQuestion: 13375339, stepIndex: 0, typeAnswer: 0,
+        languagesData: { vi: {
+          content: '<p>Để bắt đầu định nghĩa một hàm mới trong Python cần từ khóa nào?</p>',
+          options: [{ content: 'define' }, { content: 'function' }, { content: 'def' }, { content: 'sub' }]
+        } }
+      } }] };
+    });
+    const apiShortWordImport = await send(apiShortWordPage, {
+      action: 'OL_LOAD_DATABASE',
+      json: [{ cau: 1, id: '13375339', loai: 'MCQ', dap_an: 'C', noi_dung_dap_an: 'def' }]
+    });
+    assert.equal(apiShortWordImport.ok, true, apiShortWordImport.error);
+    await send(apiShortWordPage, { action: 'OL_START_BOT' });
+    await apiShortWordPage.waitForFunction(() => window.__BOT_RUNNING__ === false);
+    const apiShortWordState = await apiShortWordPage.evaluate(() => ({
+      selected: window.__selected,
+      done: window.__runtimeMessages.some(message => message.action === 'BOT_DONE' && message.completed === 1),
+      errors: window.__runtimeMessages.filter(message => message.action === 'BOT_ERROR').map(message => message.error)
+    }));
+    assert.deepEqual(apiShortWordState, { selected: 'C', done: true, errors: [] });
+    await apiShortWordPage.close();
+
     const resumeMathPage = await mount(browser, `
       <div class="answer-sheet">
         <div class="option">1</div>

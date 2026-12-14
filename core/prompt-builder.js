@@ -168,16 +168,39 @@
     const raw = String(inputJson || '').trim();
     if (!raw) throw new Error('Định dạng JSON không hợp lệ. Cần mảng các object đáp án.');
 
-    const fencedBlocks = [...raw.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)].map(m => m[1].trim()).filter(Boolean);
+    // Pure JSON first: Gemini JSON mode returns it verbatim, and string values
+    // (e.g. ESSAY code) may legitimately contain ``` fences that must not be
+    // mistaken for answer blocks.
+    try {
+      const entries = extractEntriesFromParsed(JSON.parse(raw));
+      if (entries) return entries;
+    } catch (_pureError) {
+      // Fall through to fenced / embedded extraction below.
+    }
+
+    // Only ```json (or untagged) fences are answer payloads. Other fences such
+    // as ```python in explanations for code questions are prose, not answers:
+    // the old regex captured "python\ndef ..." as block content and JSON.parse
+    // then threw "Unexpected token 'p' ..." even with a valid ```json block after it.
+    const fencedBlocks = [...raw.matchAll(/```([A-Za-z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)\s*```/g)]
+      .filter(match => {
+        const lang = match[1].toLowerCase();
+        return lang === '' || lang === 'json';
+      })
+      .map(match => match[2].trim())
+      .filter(Boolean);
     if (fencedBlocks.length > 1) {
       const merged = [];
       for (const block of fencedBlocks) {
-        const parsed = JSON.parse(block);
-        const entries = extractEntriesFromParsed(parsed);
-        if (!entries) throw new Error('Định dạng JSON không hợp lệ. Cần mảng các object đáp án.');
-        merged.push(...entries);
+        try {
+          const entries = extractEntriesFromParsed(JSON.parse(block));
+          if (entries) merged.push(...entries);
+        } catch (_blockError) {
+          // Non-answer block (e.g. untagged prose fence); skip it and let
+          // validation report any answers that are genuinely missing.
+        }
       }
-      return merged;
+      if (merged.length) return merged;
     }
 
     let cleaned = fencedBlocks.length === 1 ? fencedBlocks[0] : raw;
@@ -191,7 +214,12 @@
       const arrayMatch = cleaned.match(/\[\s*\{[\s\S]*\}\s*\]/);
       const candidate = objMatch && (!arrayMatch || objMatch.index < arrayMatch.index) ? objMatch[0] : arrayMatch?.[0];
       if (!candidate) throw new Error('Định dạng JSON không hợp lệ. Cần mảng các object đáp án.');
-      const parsed = JSON.parse(candidate);
+      let parsed;
+      try {
+        parsed = JSON.parse(candidate);
+      } catch (_candidateError) {
+        throw new Error('Định dạng JSON không hợp lệ. Cần mảng các object đáp án.');
+      }
       const entries = extractEntriesFromParsed(parsed);
       if (!entries) throw new Error('Định dạng JSON không hợp lệ. Cần mảng các object đáp án.');
       return entries;

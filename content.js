@@ -506,6 +506,63 @@
     return (expectedSig ?? math.signature([expected])) === math.signature([enriched]);
   }
 
+  // First field that makes sameRenderedQuestion fail, for the PAGE_CHANGED
+  // diagnostic, so a fingerprint mismatch names the exact field instead of
+  // a generic "content changed" message.
+  function liveQuestionDiagnostic(expected, current) {
+    const clip = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const displayOf = question => {
+      try {
+        return clip(question?.prompt || question?.text
+          || math.text(question?.math_content?.question || question?.math_content || question?.prompt));
+      } catch (_error) {
+        return clip(question?.prompt || question?.text);
+      }
+    };
+    if (!expected) return { leftText: '(không có bản đã kiểm tra)', rightText: displayOf(current) };
+    if (!current) return { leftText: displayOf(expected), rightText: '(không đọc được câu trên giao diện)' };
+    if ((expected.sourceId || null) !== (current.sourceId || null)) {
+      return { leftText: `#${expected.sourceId || 'không'}`, rightText: `#${current.sourceId || 'không'}` };
+    }
+    if (expected.answerType !== current.answerType) {
+      return { leftText: String(expected.answerType || 'không'), rightText: String(current.answerType || 'không') };
+    }
+    const promptOf = question => question.math_content?.question || question.prompt;
+    if (math.sourceFingerprint(promptOf(expected)) !== math.sourceFingerprint(promptOf(current))) {
+      return { leftText: displayOf(expected), rightText: displayOf(current) };
+    }
+    const expectedChoices = expected.choices || [];
+    const currentChoices = current.choices || [];
+    if (expectedChoices.length !== currentChoices.length) {
+      return { leftText: `${expectedChoices.length} lựa chọn`, rightText: `${currentChoices.length} lựa chọn` };
+    }
+    const imageSrcs = choice => (choice.images || []).map(image => (typeof image === 'string' ? image : image.src)).join(',');
+    for (let index = 0; index < expectedChoices.length; index++) {
+      const expectedChoice = expectedChoices[index];
+      const currentChoice = currentChoices[index];
+      const label = expectedChoice.label || currentChoice.label;
+      if (expectedChoice.label !== currentChoice.label) {
+        return { choiceLabel: label, leftText: String(expectedChoice.label || ''), rightText: String(currentChoice.label || '') };
+      }
+      const expectedId = expectedChoice.idOption ?? null;
+      const currentId = currentChoice.idOption ?? expectedId;
+      if (expectedId !== currentId) {
+        return { choiceLabel: label, leftText: `idOption=${JSON.stringify(expectedId)}`, rightText: `idOption=${JSON.stringify(currentId)}` };
+      }
+      if (math.sourceFingerprint(expectedChoice.math_content || expectedChoice.text)
+        !== math.sourceFingerprint(currentChoice.math_content || currentChoice.text)) {
+        return { choiceLabel: label, leftText: displayOf(expectedChoice), rightText: displayOf(currentChoice) };
+      }
+      if (imageSrcs(expectedChoice) !== imageSrcs(currentChoice)) {
+        return { choiceLabel: label, leftText: `ảnh: ${imageSrcs(expectedChoice) || 'không'}`, rightText: `ảnh: ${imageSrcs(currentChoice) || 'không'}` };
+      }
+    }
+    if (!hasCompleteChoices(current)) {
+      return { leftText: `${expectedChoices.length} lựa chọn (đã kiểm tra)`, rightText: `${currentChoices.length} lựa chọn (chưa đọc đủ)` };
+    }
+    return { leftText: displayOf(expected), rightText: displayOf(current) };
+  }
+
   function invalidateExamSnapshot() {
     examSnapshot = null;
     examSnapshotContext = null;
@@ -808,6 +865,7 @@
         || databaseValidation.sourceContext !== examSnapshotContext
         || databaseValidation.questions.length !== expectedExamTotal(databaseValidation.questions)
         || !sameRenderedQuestion(expected, current, expectedSig)) {
+      const diagnostic = liveQuestionDiagnostic(expected, current);
       invalidateExamSnapshot();
       const issue = {
         number,
@@ -815,6 +873,7 @@
         status: 'different',
         code: 'PAGE_CHANGED',
         reason: 'Nội dung/ID/lựa chọn đã thay đổi sau kiểm tra. Hãy kiểm tra lại toàn bộ đề.',
+        diagnostic,
         source: []
       };
       lastMatchReport = math.matchReport({ ok: false, count: 0, issues: [issue] });
@@ -842,6 +901,7 @@
         status: 'different',
         code: 'PAGE_CHANGED',
         reason: 'Nội dung/ID/lựa chọn của câu đã thay đổi sau kiểm tra.',
+        diagnostic: liveQuestionDiagnostic(expected, current),
         source: []
       };
       throw matchFailure(math.matchReport({ ok: false, count: 0, issues: [issue] }));

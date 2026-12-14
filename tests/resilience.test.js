@@ -84,6 +84,29 @@ const wrappedVal = math.validateExam([physQuestion], wrappedPayload, {
 assert.equal(wrappedVal.ok, true);
 assert.equal(wrappedVal.mappings[0].answer, 'B');
 
+// 3a2. External-AI reply mixing ```python explanation fences with the ```json answer block
+// must parse the JSON block, not throw "Unexpected token 'p', \"python\\ndef\"..." (Python exams).
+const pythonFencedReply = [
+  'Câu 19 tương tự:',
+  '```python',
+  'def kiem_tra_so_nguyen_to(n):',
+  '    return True',
+  '```',
+  '```json',
+  JSON.stringify({ snapshot_id: physSnapId, answers: [{ cau: 1, id: 'phys-1', loai: 'MCQ', dap_an: 'D' }] }),
+  '```',
+  '```python',
+  'print(kiem_tra_so_nguyen_to(29))',
+  '```'
+].join('\n');
+assert.equal(promptBuilder.parseJsonAnswerPayload(pythonFencedReply)[0].dap_an, 'D');
+assert.equal(promptBuilder.parseJsonAnswerPayload(pythonFencedReply)[0].snapshot_id, physSnapId);
+// A lone ```python block is not an answer payload: generic format error, not a raw SyntaxError.
+assert.throws(
+  () => promptBuilder.parseJsonAnswerPayload('```python\ndef f():\n    pass\n```'),
+  /Định dạng JSON không hợp lệ/
+);
+
 // 3b. AI omits snapshot_id on same tab with allowImplicitSnapshot: true
 const implicitVal = math.validateExam([physQuestion], [{ cau: 1, id: 'phys-1', loai: 'MCQ', dap_an: 'A' }], {
   snapshotId: physSnapId,
