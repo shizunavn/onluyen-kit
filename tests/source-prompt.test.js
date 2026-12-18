@@ -50,6 +50,49 @@ assert.match(antennaCliPrompt, /Trên nóc một tòa nhà/);
 assert.ok(antennaCliPrompt.includes('50°'));
 assert.doesNotMatch(antennaCliPrompt, /A{1000}|<svg|<path/);
 
+// Listening questions: material urlMedia, question urlMedia and <audio>/<source> HTML all surface as audios.
+const promptBuilder = require('../core/prompt-builder');
+const audioQuestions = cli.parseApiQuestions([{
+  dataMaterial: {
+    contentHtml: '<p><strong>Listen and choose the correct answer.</strong></p>',
+    urlMedia: 'https://mathplay.onluyen.vn/English/unit%204.1.mp3',
+    data: [
+      { numberQuestion: 9001, stepIndex: 0, typeAnswer: 0,
+        languagesData: { vi: { content: '<p>Nghe và chọn đáp án.</p><audio><source src="https://cdn.example/a.ogg" type="audio/ogg"></audio>',
+          options: [{ idOption: 0, content: '<p>A</p>' }, { idOption: 1, content: '<p>B</p>' }] } } },
+      { numberQuestion: 9002, stepIndex: 1, typeAnswer: 0,
+        urlMedia: 'https://cdn.example/extra.m4a',
+        contentHtml: '<p><audio src="https://cdn.example/b.mp3"></audio></p>',
+        languagesData: { vi: { content: '<p>Câu nghe tiếp theo.</p>',
+          options: [{ idOption: 0, content: '<p>A</p>' }, { idOption: 1, content: '<p>B</p>' }] } } }
+    ]
+  }
+}]);
+assert.equal(audioQuestions.length, 2);
+assert.deepEqual(audioQuestions[0].audios.map(audio => audio.src), [
+  'https://mathplay.onluyen.vn/English/unit%204.1.mp3',
+  'https://cdn.example/a.ogg'
+]);
+assert.deepEqual(audioQuestions[1].audios.map(audio => audio.src), [
+  'https://mathplay.onluyen.vn/English/unit%204.1.mp3',
+  'https://cdn.example/extra.m4a',
+  'https://cdn.example/b.mp3'
+]);
+assert.deepEqual(promptBuilder.promptAudioFiles(audioQuestions).map(file => file.filename), [
+  'Onluyen-Prompt/cau-01-audio-01.mp3',
+  'Onluyen-Prompt/cau-01-audio-02.ogg',
+  'Onluyen-Prompt/cau-02-audio-01.mp3',
+  'Onluyen-Prompt/cau-02-audio-02.m4a',
+  'Onluyen-Prompt/cau-02-audio-03.mp3'
+]);
+const audioBuilt = promptBuilder.buildAIPrompt(audioQuestions, 'snapshot-audio');
+assert.match(audioBuilt.prompt, /Audio của câu này \(phải nghe trước khi trả lời\):/);
+assert.match(audioBuilt.prompt, /https:\/\/mathplay\.onluyen\.vn\/English\/unit%204\.1\.mp3/);
+assert.match(audioBuilt.prompt, /cau-01-audio-02\.ogg/);
+assert.equal(audioBuilt.audios.length, 5);
+assert.match(cli.buildPrompt(audioQuestions), /https:\/\/cdn\.example\/b\.mp3/);
+assert.equal(antennaQuestions[0].audios.length, 0);
+
 const degreeHtml = fs.readFileSync(path.join(__dirname, 'fixtures/triangle-degrees-question.html'), 'utf8');
 const degreeSources = [...degreeHtml.matchAll(/<math\b[\s\S]*?<\/math>/g)].slice(-4).map(m => m[0]);
 const degreeQuestions = cli.parseApiQuestions([{dataStandard:{numberQuestion:12905060,stepIndex:20,typeAnswer:0,

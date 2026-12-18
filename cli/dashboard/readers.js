@@ -820,6 +820,21 @@ function readLog(root, name) {
       score: row.score == null ? null : row.score,
       ...(isPlainObject(row.submissionPlan) ? {
         estimatedScore: Number.isFinite(row.submissionPlan.estimatedScore) ? row.submissionPlan.estimatedScore : null,
+        estimatedScoreMin: Number.isFinite(row.submissionPlan.estimatedScoreMin) ? row.submissionPlan.estimatedScoreMin : null,
+        estimatedScoreMax: Number.isFinite(row.submissionPlan.estimatedScoreMax) ? row.submissionPlan.estimatedScoreMax : null,
+        uncertainScore: Number.isFinite(row.submissionPlan.uncertainScore) ? row.submissionPlan.uncertainScore : null,
+        scoreConfidence: typeof row.submissionPlan.scoreConfidence === 'string' ? redact(row.submissionPlan.scoreConfidence) : null,
+        difficulty: isPlainObject(row.submissionPlan.difficulty) ? {
+          source: typeof row.submissionPlan.difficulty.source === 'string' ? redact(row.submissionPlan.difficulty.source) : null,
+          coverage: Number.isFinite(row.submissionPlan.difficulty.coverage) ? row.submissionPlan.difficulty.coverage : null,
+          degraded: !!row.submissionPlan.difficulty.degraded,
+          reasons: Array.isArray(row.submissionPlan.difficulty.reasons)
+            ? row.submissionPlan.difficulty.reasons.slice(0, 5).map(reason => redact(String(reason)))
+            : []
+        } : null,
+        blankQuestions: Array.isArray(row.submissionPlan.blankQuestions)
+          ? row.submissionPlan.blankQuestions.filter(Number.isFinite).map(Number)
+          : [],
         plannedSeconds: Number.isFinite(row.submissionPlan.plannedSeconds) ? row.submissionPlan.plannedSeconds : null,
         elapsedSeconds: Number.isFinite(row.submissionPlan.elapsedSeconds) ? row.submissionPlan.elapsedSeconds : null
       } : {}),

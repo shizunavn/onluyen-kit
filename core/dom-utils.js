@@ -330,6 +330,124 @@
     return 'png';
   }
 
+  const AUDIO_EXTENSIONS = ['mp3', 'm4a', 'ogg', 'oga', 'wav', 'aac', 'flac', 'opus', 'weba'];
+
+  function normalizeAudioSource(value, baseHref) {
+    const source = String(value || '').trim();
+    if (!source) return null;
+    if (/^(?:https?:\/\/|blob:|data:audio\/)/i.test(source)) return source;
+    try {
+      const base = baseHref || (typeof location !== 'undefined' ? location.href : 'https://app.onluyen.vn/');
+      const absolute = new URL(source, base);
+      return /^https?:$/i.test(absolute.protocol) ? absolute.href : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function uniqueAudios(audios) {
+    const seen = new Set();
+    const result = [];
+    for (const audio of audios || []) {
+      const src = normalizeAudioSource(typeof audio === 'string' ? audio : audio?.src);
+      if (!src || seen.has(src)) continue;
+      seen.add(src);
+      result.push({ src });
+    }
+    return result;
+  }
+
+  function isAudioSource(value) {
+    return /\.(?:mp3|m4a|ogg|oga|wav|aac|flac|opus|weba)(?:$|[?#])/i.test(String(value || ''));
+  }
+
+  function audioFromValue(value) {
+    if (!value) return [];
+    if (typeof value === 'string') {
+      const src = normalizeAudioSource(value);
+      return src ? [{ src }] : [];
+    }
+    if (Array.isArray(value)) return uniqueAudios(value.flatMap(audioFromValue));
+    if (typeof value === 'object') {
+      const src = normalizeAudioSource(value.src || value.url || value.urlMedia || value.mediaUrl);
+      return src ? [{ src }] : [];
+    }
+    return [];
+  }
+
+  function audioSrcFromTag(tag, kind = 'audio') {
+    const match = tag.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const raw = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').replace(/&amp;/gi, '&');
+    if (!raw) return null;
+    if (kind === 'source') {
+      const type = tag.match(/\btype\s*=\s*(?:"([^"]+)"|'([^']+)')/i)?.[1] || '';
+      if (!/^audio\//i.test(type) && !isAudioSource(raw)) return null;
+    }
+    return normalizeAudioSource(raw);
+  }
+
+  function audiosFromHtml(...htmlValues) {
+    const audios = [];
+    for (const html of htmlValues.flat(Infinity)) {
+      if (!html || typeof html !== 'string' || !/<(?:audio|source)\b/i.test(html)) continue;
+      if (typeof document !== 'undefined') {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        for (const audio of template.content.querySelectorAll('audio')) {
+          for (const value of [audio.getAttribute('src'), audio.getAttribute('data-src'),
+            ...[...audio.querySelectorAll('source')].map(source => source.getAttribute('src') || source.getAttribute('data-src'))]) {
+            const src = normalizeAudioSource(value);
+            if (src) audios.push({ src });
+          }
+        }
+        for (const source of template.content.querySelectorAll('source')) {
+          if (source.closest('audio')) continue;
+          const raw = source.getAttribute('src') || source.getAttribute('data-src') || '';
+          if (/^audio\//i.test(source.getAttribute('type') || '') || isAudioSource(raw)) {
+            const src = normalizeAudioSource(raw);
+            if (src) audios.push({ src });
+          }
+        }
+      } else {
+        for (const match of html.matchAll(/<audio\b[^>]*>/gi)) {
+          const src = audioSrcFromTag(match[0]);
+          if (src) audios.push({ src });
+        }
+        for (const match of html.matchAll(/<source\b[^>]*>/gi)) {
+          const src = audioSrcFromTag(match[0], 'source');
+          if (src) audios.push({ src });
+        }
+      }
+    }
+    return uniqueAudios(audios);
+  }
+
+  function audiosFromRoot(root) {
+    if (!root) return [];
+    const selectors = '.question-name audio, .question-text audio, .question-option audio, .select-item audio, '
+      + '.question-name source, .question-text source, .question-option source, .select-item source';
+    const audios = [];
+    for (const element of root.querySelectorAll(selectors)) {
+      const src = normalizeAudioSource(element.currentSrc || element.src || element.getAttribute('src') || element.getAttribute('data-src'));
+      if (src) audios.push({ src });
+    }
+    return uniqueAudios(audios);
+  }
+
+  function audioExtension(audio) {
+    const src = typeof audio === 'string' ? audio : audio?.src;
+    try {
+      const extension = new URL(src).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
+      if (AUDIO_EXTENSIONS.includes(extension)) return extension === 'oga' ? 'ogg' : extension;
+    } catch (_error) {}
+    const mime = String(src || '').match(/^data:audio\/([\w.+-]+)/i)?.[1]?.toLowerCase();
+    if (mime === 'mpeg' || mime === 'mp3') return 'mp3';
+    if (mime === 'mp4' || mime === 'm4a') return 'm4a';
+    if (mime === 'ogg') return 'ogg';
+    if (mime === 'wav' || mime === 'x-wav') return 'wav';
+    return 'mp3';
+  }
+
   function bytesToBase64(bytes) {
     if (typeof Buffer !== 'undefined' && typeof btoa !== 'function') {
       return Buffer.from(bytes).toString('base64');
@@ -386,6 +504,12 @@
     imageMimeFromSource,
     detectedImageMime,
     imageExtension,
+    normalizeAudioSource,
+    uniqueAudios,
+    audioFromValue,
+    audiosFromHtml,
+    audiosFromRoot,
+    audioExtension,
     bytesToBase64,
     normalizeSubQuestionKey,
     truthValue,

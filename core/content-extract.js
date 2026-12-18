@@ -524,14 +524,14 @@
           }
         }
       }
-      if (contentOnly && !inMath && (['svg', 'style'].includes(name) || name === 'script' && !/^math\/tex/.test(attrs.type || ''))) {
+      if (contentOnly && !inMath && (['svg', 'style', 'audio', 'video'].includes(name) || name === 'script' && !/^math\/tex/.test(attrs.type || ''))) {
         if (!/\/\s*>$/.test(part)) { skipped = name; skipDepth = 1; }
         continue;
       }
       account(name.length + 2 + JSON.stringify(attrs).length);
       const node = { name, attrs, nodes: [] };
       stack.at(-1).nodes.push(node);
-      if (!/\/\s*>$/.test(part) && !['br', 'img', 'hr', 'input', 'meta', 'link', 'wbr'].includes(node.name)) stack.push(node);
+      if (!/\/\s*>$/.test(part) && !['br', 'img', 'hr', 'input', 'meta', 'link', 'wbr', 'source', 'track', 'embed', 'area', 'base', 'col', 'param'].includes(node.name)) stack.push(node);
       if (stack.length > 128) fail('Nội dung lồng quá sâu');
     }
     if (stack.length !== 1 || skipped) incomplete('Thẻ chưa đóng');
@@ -912,7 +912,7 @@
             emitMath('latex', xmlText(node));
             return;
           }
-          if (['svg', 'script', 'style', 'annotation', 'annotation-xml'].includes(node.name)) return;
+          if (['svg', 'script', 'style', 'annotation', 'annotation-xml', 'audio', 'video'].includes(node.name)) return;
           if (node.name === 'math') {
             const annotation = (function find(n) {
               if (typeof n === 'string') return null;
@@ -1163,7 +1163,23 @@
     return languages[language] || languages.vi || Object.values(languages)[0] || {};
   }
 
-  function normalizeApiQuestion(question, fallbackNumber, materialPrompt = '', materialImages = []) {
+  // maxScore may arrive as a number, a numeric string ("0.5" / "0,5"), on the
+  // question itself, on its localized payload, or on the wrapping item.
+  function coerceMaxScore(...sources) {
+    const fields = ['maxScore', 'max_score', 'scoreMax', 'pointMax'];
+    for (const source of sources) {
+      if (!source || typeof source !== 'object') continue;
+      for (const field of fields) {
+        const raw = source[field];
+        if (raw === undefined || raw === null || raw === '') continue;
+        const value = typeof raw === 'string' ? Number(raw.trim().replace(',', '.')) : Number(raw);
+        if (Number.isFinite(value) && value >= 0) return value;
+      }
+    }
+    return undefined;
+  }
+
+  function normalizeApiQuestion(question, fallbackNumber, materialPrompt = '', materialImages = [], parent = null, materialAudios = []) {
     if (!question || typeof question !== 'object') return null;
     const localized = localizedQuestionData(question);
     const promptSource = localized.content || localized.question || question.content || question.question || question.contentHtml || '';
@@ -1203,6 +1219,21 @@
         optionSource.map(option => option.content || option.text || option.value)
       )
     ]);
+    const audios = domUtils.uniqueAudios([
+      ...materialAudios,
+      ...domUtils.audioFromValue(question.urlMedia),
+      ...domUtils.audioFromValue(localized.urlMedia),
+      ...domUtils.audioFromValue(localized.mediaUrl),
+      ...domUtils.audiosFromHtml(
+        localized.content,
+        localized.question,
+        question.content,
+        question.question,
+        question.contentHtml,
+        question.optionsHtml,
+        optionSource.map(option => option?.content || option?.contentHtml || option?.text || option?.value || '')
+      )
+    ]);
     return {
       number,
       origin: 'api',
@@ -1210,7 +1241,8 @@
       sourceId: question.numberQuestion ? String(question.numberQuestion) : null,
       typeAnswer: question.typeAnswer ?? 0,
       answerType: isTrueFalse ? 'TF' : isShortAnswer ? 'SHORT' : 'MCQ',
-      ...(Number.isFinite(question.maxScore) && question.maxScore >= 0 ? { maxScore: question.maxScore } : {}),
+      ...(coerceMaxScore(question, localized, parent, parent?.dataStandard, parent?.dataMaterial) !== undefined
+        ? { maxScore: coerceMaxScore(question, localized, parent, parent?.dataStandard, parent?.dataMaterial) } : {}),
       prompt: fullPrompt,
       math_content: {
         version: 1,
@@ -1219,6 +1251,7 @@
       choices,
       expectedChoiceCount: optionSource.length,
       images,
+      audios,
       raw: question
     };
   }
@@ -1232,13 +1265,18 @@
       if (item?.dataMaterial && Array.isArray(materialQuestions) && materialQuestions.length > 0) {
         const materialHtml = item.dataMaterial.contentHtml || item.dataMaterial.content || '';
         const materialImages = domUtils.imagesFromHtml(materialHtml);
+        const materialAudios = domUtils.uniqueAudios([
+          ...domUtils.audiosFromHtml(materialHtml),
+          ...domUtils.audioFromValue(item.dataMaterial.urlMedia),
+          ...domUtils.audioFromValue(item.dataMaterial.mediaUrl)
+        ]);
         for (const sub of materialQuestions) {
-          const normalized = normalizeApiQuestion(sub, qIndex, materialHtml, materialImages);
+          const normalized = normalizeApiQuestion(sub, qIndex, materialHtml, materialImages, item, materialAudios);
           if (normalized) list.push(normalized);
           qIndex++;
         }
       } else if (item?.dataStandard) {
-        const normalized = normalizeApiQuestion(item.dataStandard, qIndex);
+        const normalized = normalizeApiQuestion(item.dataStandard, qIndex, '', [], item);
         if (normalized) list.push(normalized);
         qIndex++;
       }
@@ -1284,6 +1322,7 @@
     text,
     inspectPromptSources,
     localizedQuestionData,
+    coerceMaxScore,
     normalizeApiQuestion,
     parseApiQuestions,
     apiQuestionCount

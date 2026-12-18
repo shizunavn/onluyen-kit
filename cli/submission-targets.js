@@ -194,122 +194,272 @@ async function waitToSubmit(page, plan, stillActive, now = Date.now, sleep = del
   return false;
 }
 
-function scoreOptions(mappings, settings, different, rng = Math.random) {
-  if (!mappings.length || mappings.some(({ question }) => question.answerType !== 'MCQ')) return null;
-  const eligible = mappings.flatMap(({ question, choice }) => {
-    const alternatives = question.choices.filter(option => option !== choice
-      && option.label !== choice?.label && different(choice, option));
-    return alternatives.length ? [{ question, alternatives }] : [];
-  });
-  const min = Math.max(0, settings.target - settings.jitter);
-  const max = Math.min(10, settings.target + settings.jitter);
-  const possible = Array.from({ length: eligible.length + 1 }, (_, wrong) => ({
-    wrong, score: 10 * (mappings.length - wrong) / mappings.length
-  }));
-  if (max < possible.at(-1).score - 1e-9) return null;
-  const inside = possible.filter(item => item.score >= min - 1e-9 && item.score <= max + 1e-9);
-  const nearest = possible.reduce((best, item) => Math.abs(item.score - settings.target) < Math.abs(best.score - settings.target) - 1e-9 ? item : best);
-  const selected = inside.length ? inside[Math.floor(rng() * inside.length)] : nearest;
-  for (let i = 0; i < selected.wrong; i++) {
-    const index = i + Math.floor(rng() * (eligible.length - i));
-    [eligible[i], eligible[index]] = [eligible[index], eligible[i]];
-  }
-  return {
-    estimate: Number(selected.score.toFixed(2)),
-    adjusted: !inside.length,
-    choices: eligible.slice(0, selected.wrong).map(({ question, alternatives }) => ({
-      question,
-      choice: alternatives[Math.floor(rng() * alternatives.length)]
-    }))
-  };
+const difficulty = require('./difficulty');
+
+// --- Numeric equivalence for SHORT answers ---------------------------------
+// math.compare is structural: 1/2 vs 0,5 reports 'different' even though they
+// are the same number. For short answers we therefore compare plain numeric
+// values separately before calling a substitute answer "wrong".
+function parseNumericValue(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const raw = String(value ?? '').trim().replace(/\u2212/g, '-').replace(/\s+/g, '');
+  const match = raw.match(/^([+-]?\d+(?:[.,]\d+)?)(?:\/([+-]?\d+(?:[.,]\d+)?))?(?:e([+-]?\d+))?$/i);
+  if (!match) return null;
+  const numerator = Number(match[1].replace(',', '.'));
+  const denominator = match[2] === undefined ? 1 : Number(match[2].replace(',', '.'));
+  if (!denominator) return null;
+  let result = numerator / denominator;
+  if (match[3] !== undefined) result *= 10 ** Number(match[3]);
+  return Number.isFinite(result) ? result : null;
 }
 
-function weightedScoreOptions(mappings, settings, different, rng) {
-  if (!mappings.length || mappings.some(({ question }) =>
-    !Number.isFinite(question.maxScore) || question.maxScore < 0
-    || !['MCQ', 'TF'].includes(question.answerType)
-    || (question.answerType === 'TF' && question.choices.length !== 4)
-  )) return null;
-  const maxScore = mappings.reduce((sum, { question }) => sum + question.maxScore, 0);
-  if (!Number.isFinite(maxScore) || maxScore <= 0) return null;
+function numericValuesEqual(a, b, tolerance = 1e-9) {
+  const left = parseNumericValue(a);
+  const right = parseNumericValue(b);
+  if (left === null || right === null) return false;
+  return Math.abs(left - right) <= tolerance * Math.max(1, Math.abs(left), Math.abs(right));
+}
 
-  const totalUnits = 10 * SCORE_UNITS_PER_POINT;
-  const reachable = [Uint8Array.of(1)];
-  let cumulativeWeight = 0;
-  let cumulativeUnits = 0;
-  const questions = mappings.map(mapping => {
-    cumulativeWeight += mapping.question.maxScore;
-    const nextUnits = Math.round(totalUnits * cumulativeWeight / maxScore);
-    const fullCredit = nextUnits - cumulativeUnits;
-    cumulativeUnits = nextUnits;
+function formatNumericValue(value) {
+  if (Number.isInteger(value)) return String(value);
+  return String(Number(value.toFixed(6)));
+}
 
-    const { question, choice } = mapping;
-    const alternatives = question.answerType === 'MCQ'
-      ? question.choices.filter(option => option !== choice && option.label !== choice?.label && different(choice, option))
-      : [];
-    const full = { units: fullCredit, wrong: 0 };
-    const choices = fullCredit === 0 ? [full] : question.answerType === 'TF'
-      ? TRUE_FALSE_CREDIT.map((fraction, correct) => ({ units: Math.round(fullCredit * fraction), wrong: 4 - correct }))
-      : [full, ...(alternatives.length ? [{ units: 0, wrong: 1 }] : [])];
-    const previous = reachable.at(-1);
-    const next = new Uint8Array(nextUnits + 1);
-    for (let units = 0; units < previous.length; units++) {
-      if (!previous[units]) continue;
-      for (const choice of choices) next[units + choice.units] = 1;
+// Wrong substitutes are only generated for answers that are a plain number;
+// anything else (expressions, text) gets no wrong branch, only blank/full.
+function shortWrongCandidates(answer) {
+  const value = parseNumericValue(answer);
+  if (value === null) return [];
+  const candidates = [];
+  for (const candidate of [value + 1, value - 1, value === 0 ? 2 : value * 2 + 1]) {
+    const text = formatNumericValue(candidate);
+    if (!candidates.includes(text) && !numericValuesEqual(answer, text)) candidates.push(text);
+  }
+  return candidates;
+}
+
+function normalizedDifficultyMap(input) {
+  const map = new Map();
+  if (!input) return map;
+  const put = (key, value) => {
+    const number = Number(key);
+    if (!Number.isInteger(number)) return;
+    const entry = value && typeof value === 'object' ? value : { score: value };
+    const score = difficulty.normalizeDifficultyScore(entry);
+    if (score !== null) map.set(number, { ...entry, score });
+  };
+  if (input instanceof Map) { for (const [k, v] of input) put(k, v); return map; }
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (!item || typeof item !== 'object') continue;
+      put(item.number ?? item.cau, item);
     }
-    reachable.push(next);
-    return { mapping, choices, alternatives };
+    return map;
+  }
+  if (typeof input === 'object') { for (const [k, v] of Object.entries(input)) put(k, v); }
+  return map;
+}
+
+// One DP for every exam shape. MCQ/TF/SHORT questions receive score branches
+// (full, wrong/partial, blank), ESSAY questions stay fixed and only widen the
+// reported estimate range. Difficult questions are more likely to absorb the
+// score loss: questions are visited in difficulty-weighted order and the
+// weight applies to the question/level choice, never to how many wrong
+// alternatives a question happens to have.
+function planWeightedAnswers(mappings, settings, different, rng, options) {
+  const difficultyMap = normalizedDifficultyMap(options.difficulties ?? settings.difficulties);
+  const summary = difficulty.summarizeDifficulties(mappings.map(m => m.question), difficultyMap);
+  const allowBlank = Boolean(options.allowBlank ?? settings.allowBlank);
+
+  const essayMappings = mappings.filter(m => m.question.answerType === 'ESSAY');
+  const plannable = mappings.filter(m => m.question.answerType !== 'ESSAY');
+  if (!plannable.length) return null;
+  if (essayMappings.length && essayMappings.some(m => !Number.isFinite(m.question.maxScore))) return null;
+
+  const allHaveMaxScore = mappings.every(m => Number.isFinite(m.question.maxScore) && m.question.maxScore >= 0);
+  let maxScoreOf;
+  if (allHaveMaxScore) {
+    maxScoreOf = question => question.maxScore;
+  } else if (!essayMappings.length && plannable.every(m => m.question.answerType === 'MCQ' && !Number.isFinite(m.question.maxScore))) {
+    // Legacy equal-split exams: no weights anywhere, every MCQ counts alike.
+    maxScoreOf = () => 1;
+  } else {
+    return null;
+  }
+  if (plannable.some(m => m.question.answerType === 'TF' && m.question.choices.length !== 4)) return null;
+
+  const totalMax = mappings.reduce((sum, m) => sum + maxScoreOf(m.question), 0);
+  if (!Number.isFinite(totalMax) || totalMax <= 0) return null;
+  const totalUnits = 10 * SCORE_UNITS_PER_POINT;
+  const essayMax = essayMappings.reduce((sum, m) => sum + maxScoreOf(m.question), 0);
+  const essayUnits = essayMappings.length ? Math.round(totalUnits * essayMax / totalMax) : 0;
+  const essayFraction = Number.isFinite(settings.essayScoreFraction)
+    ? Math.min(1, Math.max(0, settings.essayScoreFraction)) : 1;
+  const essayAssumedUnits = Math.round(essayUnits * essayFraction);
+
+  // Per-question full credit via cumulative rounding (same scheme as before).
+  const fullCreditOf = new Map();
+  {
+    let cumulative = 0;
+    let cumulativeUnits = 0;
+    for (const mapping of plannable) {
+      cumulative += maxScoreOf(mapping.question);
+      const nextUnits = Math.round(totalUnits * cumulative / totalMax);
+      fullCreditOf.set(mapping.question.number, nextUnits - cumulativeUnits);
+      cumulativeUnits = nextUnits;
+    }
+  }
+
+  const items = plannable.map(mapping => {
+    const { question, choice, answer } = mapping;
+    const fullCredit = fullCreditOf.get(question.number);
+    const weight = summary.weights.get(question.number) ?? 1;
+    const branches = [];
+    if (question.answerType === 'MCQ') {
+      const alternatives = question.choices.filter(option => option !== choice
+        && option.label !== choice?.label && different(choice, option));
+      if (alternatives.length) branches.push({ kind: 'wrong', units: 0, weight, alternatives });
+      if (allowBlank) branches.push({ kind: 'blank', units: 0, weight: weight * 0.5 });
+      branches.push({ kind: 'full', units: fullCredit, weight: 1 });
+    } else if (question.answerType === 'TF') {
+      for (let correct = 0; correct <= 4; correct++) {
+        branches.push({
+          kind: correct === 4 ? 'full' : 'partial',
+          units: Math.round(fullCredit * TRUE_FALSE_CREDIT[correct]),
+          weight: correct === 4 ? 1 : weight,
+          correct,
+          wrong: 4 - correct
+        });
+      }
+      if (allowBlank) branches.push({ kind: 'blank', units: 0, weight: weight * 0.5 });
+    } else if (question.answerType === 'SHORT') {
+      const wrongCandidates = shortWrongCandidates(answer);
+      if (wrongCandidates.length) branches.push({ kind: 'wrong', units: 0, weight, wrongCandidates });
+      if (allowBlank) branches.push({ kind: 'blank', units: 0, weight: weight * 0.5 });
+      branches.push({ kind: 'full', units: fullCredit, weight: 1 });
+    } else {
+      branches.push({ kind: 'full', units: fullCredit, weight: 1 });
+    }
+    return { mapping, branches, fullCredit };
   });
 
-  const lower = Math.max(0, settings.target - settings.jitter) * SCORE_UNITS_PER_POINT;
-  const upper = Math.min(10, settings.target + settings.jitter) * SCORE_UNITS_PER_POINT;
-  const target = settings.target * SCORE_UNITS_PER_POINT;
+  // Difficulty-weighted visiting order (Efraimidis-Spirakis keys): harder
+  // questions tend to be decided first, so they absorb score loss first.
+  const ordered = items
+    .map(item => ({ item, key: Math.pow(Math.max(rng(), 1e-12), 1 / (summary.weights.get(item.mapping.question.number) ?? 1)) }))
+    .sort((a, b) => b.key - a.key)
+    .map(entry => entry.item);
+
+  // Suffix reachable sets: suffix[i] holds every total achievable by items i..end.
+  const suffixMax = new Array(ordered.length + 1).fill(0);
+  for (let i = ordered.length - 1; i >= 0; i--) suffixMax[i] = suffixMax[i + 1] + ordered[i].fullCredit;
+  const suffix = new Array(ordered.length + 1);
+  suffix[ordered.length] = Uint8Array.of(1);
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const next = new Uint8Array(suffixMax[i] + 1);
+    const following = suffix[i + 1];
+    for (let units = 0; units < following.length; units++) {
+      if (!following[units]) continue;
+      for (const branch of ordered[i].branches) next[units + branch.units] = 1;
+    }
+    suffix[i] = next;
+  }
+
+  const lower = Math.max(0, settings.target - settings.jitter) * SCORE_UNITS_PER_POINT - essayAssumedUnits;
+  const upper = Math.min(10, settings.target + settings.jitter) * SCORE_UNITS_PER_POINT - essayAssumedUnits;
+  const targetUnits = settings.target * SCORE_UNITS_PER_POINT - essayAssumedUnits;
   const candidates = [];
   let nearest = null;
-  let minimum = totalUnits;
-  const totals = reachable.at(-1);
-  for (let units = totalUnits; units >= 0; units--) {
-    if (!totals[units]) continue;
-    minimum = units;
+  let minimum = suffixMax[0];
+  let maximum = 0;
+  for (let units = suffixMax[0]; units >= 0; units--) {
+    if (!suffix[0][units]) continue;
+    minimum = Math.min(minimum, units);
+    maximum = Math.max(maximum, units);
     if (units >= lower - 1e-9 && units <= upper + 1e-9) candidates.push(units);
-    if (nearest === null || Math.abs(units - target) < Math.abs(nearest - target) - 1e-9) nearest = units;
+    if (nearest === null || Math.abs(units - targetUnits) < Math.abs(nearest - targetUnits) - 1e-9) nearest = units;
   }
   if (upper < minimum - 1e-9) return null;
-
+  if (nearest === null) return null;
+  // Candidates are scanned ascending; selecting uniformly from them keeps the
+  // same behaviour as the previous weighted planner.
   const selected = candidates.length ? candidates[Math.floor(rng() * candidates.length)] : nearest;
+
   let remaining = selected;
   const choices = [];
+  const blankQuestions = [];
+  const partialQuestions = [];
   let changedStatements = 0;
-  for (let i = questions.length - 1; i >= 0; i--) {
-    const { mapping, choices: contributions, alternatives } = questions[i];
-    const feasible = contributions.filter(({ units }) => reachable[i][remaining - units]);
-    const { units, wrong } = feasible[Math.floor(rng() * feasible.length)];
-    remaining -= units;
-    if (!wrong) continue;
-    if (mapping.question.answerType === 'MCQ') {
-      choices.push({ question: mapping.question, choice: alternatives[Math.floor(rng() * alternatives.length)] });
+  for (let i = 0; i < ordered.length; i++) {
+    const { mapping, branches } = ordered[i];
+    const { question } = mapping;
+    let feasible = branches.filter(branch => branch.units <= remaining && suffix[i + 1][remaining - branch.units]);
+    // Prefer an explicit wrong/partial answer over blank for the same score.
+    if (feasible.some(b => b.kind !== 'blank' && b.units === 0)) {
+      feasible = feasible.filter(b => !(b.kind === 'blank' && b.units === 0));
+    }
+    if (!feasible.length) return null;
+    const totalWeight = feasible.reduce((sum, b) => sum + b.weight, 0);
+    let pick = rng() * totalWeight;
+    let branch = feasible.at(-1);
+    for (const candidate of feasible) {
+      pick -= candidate.weight;
+      if (pick < 0) { branch = candidate; break; }
+    }
+    remaining -= branch.units;
+    if (branch.kind === 'full') continue;
+    if (branch.kind === 'blank') {
+      blankQuestions.push(question.number);
+      choices.push({ question, blank: true });
       continue;
     }
-    const labels = mapping.question.choices.map(({ label }) => label);
-    const answer = { ...mapping.answer };
-    for (let j = 0; j < wrong; j++) {
-      const index = Math.floor(rng() * labels.length);
-      const [label] = labels.splice(index, 1);
-      answer[label] = answer[label] === 'Đúng' ? 'Sai' : 'Đúng';
+    if (question.answerType === 'MCQ') {
+      choices.push({ question, choice: branch.alternatives[Math.floor(rng() * branch.alternatives.length)] });
+    } else if (question.answerType === 'TF') {
+      const labels = question.choices.map(({ label }) => label);
+      const answer = { ...mapping.answer };
+      const flipped = [];
+      for (let j = 0; j < branch.wrong; j++) {
+        const index = Math.floor(rng() * labels.length);
+        const [label] = labels.splice(index, 1);
+        flipped.push(label);
+        answer[label] = answer[label] === 'Đúng' ? 'Sai' : 'Đúng';
+      }
+      changedStatements += branch.wrong;
+      partialQuestions.push(question.number);
+      choices.push({ question, answer });
+    } else if (question.answerType === 'SHORT') {
+      choices.push({ question, shortAnswer: branch.wrongCandidates[Math.floor(rng() * branch.wrongCandidates.length)] });
     }
-    changedStatements += wrong;
-    choices.push({ question: mapping.question, answer });
   }
+
+  const hasTf = plannable.some(m => m.question.answerType === 'TF');
+  const essayNote = essayMappings.length
+    ? `; phần tự luận giả định ${essayFraction === 1 ? 'đủ' : essayFraction === 0 ? 'không' : 'một phần'} điểm (chưa chắc chắn)`
+    : '';
+  const basis = (allHaveMaxScore ? 'trọng số API và thang Đúng/Sai 4 ý' : 'ước tính chia đều') + essayNote;
+  const nonEssayScore = selected / SCORE_UNITS_PER_POINT;
+  const estimate = Number((nonEssayScore + essayAssumedUnits / SCORE_UNITS_PER_POINT).toFixed(2));
+  const estimatedScoreMin = Number(nonEssayScore.toFixed(2));
+  const estimatedScoreMax = Number((nonEssayScore + essayUnits / SCORE_UNITS_PER_POINT).toFixed(2));
   return {
-    estimate: Number((selected / SCORE_UNITS_PER_POINT).toFixed(2)),
+    estimate,
+    estimatedScoreMin,
+    estimatedScoreMax,
+    uncertainScore: Number((estimatedScoreMax - estimatedScoreMin).toFixed(2)),
+    scoreConfidence: essayMappings.length ? 'partial' : 'full',
     adjusted: !candidates.length,
     choices,
     changedStatements,
-    basis: 'trọng số API và thang Đúng/Sai 4 ý'
+    blankQuestions,
+    partialQuestions,
+    changedQuestions: choices.map(c => c.question.number),
+    difficulty: summary.difficulty,
+    basis
   };
 }
 
-function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.random) {
+function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.random, options = {}) {
   const snapshotOptions = { snapshotId: snapshot.id, snapshotSignature: snapshot.signature };
   const verification = math.validateExam(questions, answers, snapshotOptions);
   if (!verification.ok) return null;
@@ -317,12 +467,10 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
     if (!original || (original.idOption != null && String(original.idOption) === String(alternative.idOption))) return false;
     return math.compare(original.math_content || original.text, alternative.math_content || alternative.text).status === 'different';
   };
-  const plan = questions.some(question => question.answerType === 'TF')
-    ? weightedScoreOptions(verification.mappings, settings, different, rng)
-    : scoreOptions(verification.mappings, settings, different, rng);
+  const plan = planWeightedAnswers(verification.mappings, settings, different, rng, options);
   if (!plan) return null;
 
-  const substitutions = new Map(plan.choices.map(({ question, choice, answer }) => {
+  const substitutions = new Map(plan.choices.map(({ question, choice, answer, shortAnswer, blank }) => {
     const base = {
       cau: question.number,
       id: question.sourceId,
@@ -330,7 +478,9 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
       snapshot_id: snapshot.id,
       noi_dung_cau_hoi: question.prompt
     };
+    if (blank) return [question.number, { ...base, bo_trong: true }];
     if (answer) return [question.number, { ...base, dap_an: answer }];
+    if (shortAnswer !== undefined) return [question.number, { ...base, dap_an: shortAnswer }];
     return [question.number, {
       ...base,
       dap_an: choice.label,
@@ -341,17 +491,33 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
     }];
   }));
   const payload = answers.map(answer => substitutions.get(answer.cau) || answer);
-  const checked = math.validateExam(questions, payload, snapshotOptions);
+  const allowBlank = Boolean(options.allowBlank ?? settings.allowBlank);
+  const checked = math.validateExam(questions, payload, { ...snapshotOptions, allowBlank });
   if (!checked.ok) {
     throw Object.assign(new Error('Lựa chọn cho điểm mục tiêu không vượt qua kiểm tra Strict.'), { report: math.matchReport(checked) });
   }
+  const changedStatements = plan.changedStatements ?? 0;
   return {
-    estimate: plan.estimate, adjusted: plan.adjusted, changed: substitutions.size,
-    changedStatements: plan.changedStatements ?? 0, basis: plan.basis ?? 'ước tính chia đều', payload
+    estimate: plan.estimate,
+    estimatedScore: plan.estimate,
+    estimatedScoreMin: plan.estimatedScoreMin,
+    estimatedScoreMax: plan.estimatedScoreMax,
+    uncertainScore: plan.uncertainScore,
+    scoreConfidence: plan.scoreConfidence,
+    adjusted: plan.adjusted,
+    changed: substitutions.size,
+    changedQuestions: plan.changedQuestions,
+    blankQuestions: plan.blankQuestions,
+    partialQuestions: plan.partialQuestions,
+    changedStatements,
+    difficulty: plan.difficulty,
+    basis: plan.basis,
+    payload
   };
 }
 
 module.exports = {
   DEFAULT_TIME_JITTER, DEFAULT_SCORE_JITTER, TARGET_FLAGS, parseTargetNumber, resolveTargets, targetArgs,
-  assignmentTiming, readAssignmentList, readExamDuration, readRemainingSeconds, planSubmissionTime, waitToSubmit, planScoreAnswers
+  assignmentTiming, readAssignmentList, readExamDuration, readRemainingSeconds, planSubmissionTime, waitToSubmit, planScoreAnswers,
+  parseNumericValue, numericValuesEqual, shortWrongCandidates
 };

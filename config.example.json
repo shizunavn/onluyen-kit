@@ -6,5 +6,6 @@
   "mode": "ask",
   "apiTimeoutSec": 90,
   "submissionTargets": { "time": null, "score": null },
+  "difficultyMode": "auto",
   "geminiApiKeys": []
 }

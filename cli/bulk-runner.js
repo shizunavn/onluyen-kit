@@ -15,6 +15,9 @@ const geminiClient = require('../core/gemini-client');
 const accountVault = require('./account-vault');
 const promptInput = require('./prompt-input');
 const targets = require('./submission-targets');
+const difficulty = require('./difficulty');
+const decisions = require('./gemini-decisions');
+const { createTokenBudget } = require('./gemini-token-budget');
 const scoreUtils = require('./score-utils');
 const promptSnapshots = new WeakMap();
 
@@ -155,6 +158,19 @@ function parseArgs(argv) {
         [key]: targets.parseTargetNumber(argv[++index], value)
       };
     }
+    else if (value === '--no-difficulty-api') {
+      args.noDifficultyApi = true;
+      args.difficultyMode = 'offline';
+      explicit.add('difficultyMode');
+    }
+    else if (value === '--difficulty-mode') {
+      const modeValue = String(argv[++index] || '').trim().toLowerCase();
+      if (!['auto', 'decisions', 'offline'].includes(modeValue)) {
+        throw new Error(`Chế độ độ khó --difficulty-mode không hợp lệ: "${modeValue}". Chỉ nhận auto, decisions hoặc offline.`);
+      }
+      args.difficultyMode = modeValue;
+      explicit.add('difficultyMode');
+    }
     else if (value === '--submit') args.submit = true;
     else if (value === '--dry-run') args.submit = false;
     else if (value === '--headless') {
@@ -220,7 +236,13 @@ function resolveRunnerOptions(args, config = {}) {
       ? args.prescan
       : (typeof config.prescan === 'boolean' ? config.prescan : args.prescan),
     mode: explicit.has('mode') ? args.mode : (cfgMode || args.mode),
-    apiTimeoutMs: explicit.has('apiTimeoutMs') ? args.apiTimeoutMs : (cfgApiTimeoutMs || args.apiTimeoutMs)
+    apiTimeoutMs: explicit.has('apiTimeoutMs') ? args.apiTimeoutMs : (cfgApiTimeoutMs || args.apiTimeoutMs),
+    difficultyMode: explicit.has('difficultyMode')
+      ? args.difficultyMode
+      : (['auto', 'decisions', 'offline'].includes(String(config.difficultyMode || '').trim().toLowerCase())
+          ? String(config.difficultyMode).trim().toLowerCase()
+          : (config.noDifficultyApi || args.noDifficultyApi ? 'offline' : (args.difficultyMode || 'auto'))),
+    noDifficultyApi: args.noDifficultyApi || args.difficultyMode === 'offline' || config.noDifficultyApi === true
   };
 }
 
@@ -712,6 +734,70 @@ function matchBankAnswers(questions, bankEntries) {
   return { matched, missing };
 }
 
+// Difficulty source order: valid cache -> difficulty already present in the
+// external/Gemini answer JSON -> Gemini Decisions for the still-missing
+// questions -> neutral weights with a clear warning. Never blocks the run.
+async function resolveQuestionDifficulties({ questions, testId, context = {}, rawEntries = [], log = console.log }) {
+  const eligible = (questions || []).filter(q => q.answerType !== 'ESSAY');
+  const mode = ['auto', 'decisions', 'offline'].includes(context.difficultyMode) ? context.difficultyMode : 'auto';
+  const cacheFile = testId ? difficulty.difficultyCacheFile(testId, ROOT) : null;
+  let cache = cacheFile ? difficulty.readDifficultyCache(cacheFile) : null;
+  const byNumber = new Map();
+  for (const entry of difficulty.validCachedDifficulties(cache, eligible).values()) byNumber.set(entry.number, entry);
+
+  const external = difficulty.extractDifficultiesFromAnswers(rawEntries, eligible, { source: 'external-ai' });
+  for (const warning of external.warnings) log(`  Cảnh báo độ khó: ${warning}`);
+  for (const entry of external.difficulties) {
+    if (!byNumber.has(entry.number)) byNumber.set(entry.number, entry);
+  }
+
+  const missingQuestions = mode === 'decisions'
+    ? eligible
+    : eligible.filter(q => !byNumber.has(q.number));
+  const canFetch = mode !== 'offline'
+    && Array.isArray(context.apiKeys) && context.apiKeys.length > 0
+    && (mode === 'decisions' || context.mode !== 'prompt');
+  const fetched = [];
+  if (missingQuestions.length && canFetch) {
+    if (!context.difficultyApiWarned) {
+      context.difficultyApiWarned = true;
+      log('  Lưu ý quyền riêng tư: độ khó dùng Gemini Decisions (gemini-decision-2). Nội dung câu hỏi và ảnh cần thiết sẽ được gửi tới Google; với free tier, Google có thể dùng dữ liệu để cải thiện sản phẩm.');
+    }
+    try {
+      const result = await decisions.scoreQuestionsWithDecisions(missingQuestions, {
+        keys: context.apiKeys,
+        budget: context.tokenBudget,
+        timeoutMs: context.apiTimeoutMs,
+        log
+      });
+      for (const warning of result.warnings || []) log(`  Cảnh báo độ khó: ${warning}`);
+      for (const entry of result.entries || []) {
+        fetched.push(entry);
+        if (mode === 'decisions' || !byNumber.has(entry.number)) byNumber.set(entry.number, entry);
+      }
+    } catch (error) {
+      log(`  Cảnh báo độ khó: Decisions lỗi (${error.message}), dùng trọng số trung tính cho phần thiếu.`);
+    }
+  } else if (missingQuestions.length && mode !== 'offline' && mode !== 'decisions') {
+    if (context.mode === 'prompt') log('  Cảnh báo độ khó: chế độ prompt thủ công không tự gửi dữ liệu ra ngoài; thiếu độ khó sẽ dùng trọng số trung bình/trung tính.');
+    else if (!context.apiKeys?.length) log('  Cảnh báo độ khó: chưa có Gemini API key, dùng trọng số trung bình/trung tính.');
+  }
+
+  if (cacheFile && (external.difficulties.length || fetched.length)) {
+    try {
+      const merged = difficulty.mergeDifficultyEntries(cache || difficulty.emptyCache(testId), [...external.difficulties, ...fetched]);
+      difficulty.writeDifficultyCache(cacheFile, merged);
+      cache = merged;
+    } catch (error) {
+      log(`  Cảnh báo độ khó: không ghi được cache độ khó (${error.message}).`);
+    }
+  }
+
+  const summary = difficulty.summarizeDifficulties(eligible, byNumber);
+  for (const reason of summary.difficulty.reasons) log(`  Cảnh báo độ khó: ${reason}`);
+  return { byNumber, ...summary };
+}
+
 let geminiKeyCursor = 0;
 const geminiKeyModelCooldowns = new Map();
 const geminiAuthFailedKeys = new Set();
@@ -876,39 +962,38 @@ function exportPromptForExternalAI(prompt, testId, questions = [], options = {})
   fs.writeFileSync(promptFile, String(prompt || ''), 'utf8');
   const copied = options.skipClipboard ? false : copyTextToClipboard(prompt);
   const imageCount = promptBuilder.promptImageFiles(questions).length;
+  const audioCount = promptBuilder.promptAudioFiles(questions).length;
   return {
     promptFile,
     copied,
     imageCount,
+    audioCount,
     charCount: String(prompt || '').length
   };
 }
 
-async function exportPromptImages(testId, questions = [], options = {}) {
-  const imageFiles = promptBuilder.promptImageFiles(questions);
-  if (!imageFiles.length) return { imagesDir: null, savedFiles: [], failures: [] };
-
-  const imagesDir = options.imagesDir || cachePath('prompts', `${testId || 'exam'}-images`);
-  fs.mkdirSync(imagesDir, { recursive: true });
-  for (const existing of fs.readdirSync(imagesDir, { withFileTypes: true })) {
+async function exportPromptMediaFiles(fileList, targetDir, options = {}) {
+  if (!fileList.length) return { dir: null, savedFiles: [], failures: [] };
+  fs.mkdirSync(targetDir, { recursive: true });
+  for (const existing of fs.readdirSync(targetDir, { withFileTypes: true })) {
     if (existing.isFile()) {
       try {
-        fs.unlinkSync(path.join(imagesDir, existing.name));
+        fs.unlinkSync(path.join(targetDir, existing.name));
       } catch (_err) {}
     }
   }
 
   const savedFiles = [];
   const failures = [];
-  for (const file of imageFiles) {
-    const safeName = path.basename(file.filename).replace(/[^a-z0-9._-]/gi, '_') || `image-${file.index}.png`;
+  for (const file of fileList) {
+    const safeName = path.basename(file.filename).replace(/[^a-z0-9._-]/gi, '_') || `media-${file.index}`;
     try {
       let buffer = null;
-      const dataMatch = String(file.src || '').match(/^data:image\/[\w.+-]+(;base64)?,([\s\S]*)$/i);
+      const dataMatch = String(file.src || '').match(/^data:([\w.+-]+\/[\w.+-]+)(;base64)?,([\s\S]*)$/i);
       if (dataMatch) {
-        buffer = dataMatch[1]
-          ? Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64')
-          : Buffer.from(decodeURIComponent(dataMatch[2]), 'utf8');
+        buffer = dataMatch[2]
+          ? Buffer.from(dataMatch[3].replace(/\s+/g, ''), 'base64')
+          : Buffer.from(decodeURIComponent(dataMatch[3]), 'utf8');
       } else if (/^https?:\/\//i.test(file.src || '')) {
         try {
           const response = await fetch(file.src, { signal: AbortSignal.timeout(15000) });
@@ -929,20 +1014,36 @@ async function exportPromptImages(testId, questions = [], options = {}) {
         }, file.src);
         buffer = Buffer.from(b64, 'base64');
       }
-      if (!buffer || !buffer.length) throw new Error('Dữ liệu ảnh rỗng');
-      const filePath = path.join(imagesDir, safeName);
+      if (!buffer || !buffer.length) throw new Error('Dữ liệu tệp rỗng');
+      const filePath = path.join(targetDir, safeName);
       fs.writeFileSync(filePath, buffer);
       savedFiles.push({
         name: safeName,
         filePath,
         question: file.question,
-        choiceLabels: file.choiceLabels
+        ...(file.choiceLabels ? { choiceLabels: file.choiceLabels } : {})
       });
     } catch (error) {
       failures.push(`${safeName}: ${error.message}`);
     }
   }
-  return { imagesDir, savedFiles, failures };
+  return { dir: targetDir, savedFiles, failures };
+}
+
+async function exportPromptImages(testId, questions = [], options = {}) {
+  const imageFiles = promptBuilder.promptImageFiles(questions);
+  if (!imageFiles.length) return { imagesDir: null, savedFiles: [], failures: [] };
+  const imagesDir = options.imagesDir || cachePath('prompts', `${testId || 'exam'}-images`);
+  const result = await exportPromptMediaFiles(imageFiles, imagesDir, options);
+  return { imagesDir: result.dir, savedFiles: result.savedFiles, failures: result.failures };
+}
+
+async function exportPromptAudios(testId, questions = [], options = {}) {
+  const audioFiles = promptBuilder.promptAudioFiles(questions);
+  if (!audioFiles.length) return { audioDir: null, savedFiles: [], failures: [] };
+  const audioDir = options.audioDir || cachePath('prompts', `${testId || 'exam'}-audio`);
+  const result = await exportPromptMediaFiles(audioFiles, audioDir, options);
+  return { audioDir: result.dir, savedFiles: result.savedFiles, failures: result.failures };
 }
 
 function askExternalAnswerPayload(testId, missingCount, promptInfo, options = {}) {
@@ -959,6 +1060,14 @@ function askExternalAnswerPayload(testId, missingCount, promptInfo, options = {}
   }
   if (promptInfo.imageFailures?.length) {
     console.log(`  Cảnh báo: ${promptInfo.imageFailures.length} ảnh không tải được (${promptInfo.imageFailures.slice(0, 2).join('; ')}).`);
+  }
+  if (promptInfo.savedAudios?.length && promptInfo.audioDir) {
+    console.log(`  Đã tải ${promptInfo.savedAudios.length} audio đề vào thư mục: ${promptInfo.audioDir}`);
+  } else if (promptInfo.audioCount) {
+    console.log(`  Lưu ý: Đề có ${promptInfo.audioCount} audio nhưng không tải được — hãy nghe trực tiếp trên trang đề.`);
+  }
+  if (promptInfo.audioFailures?.length) {
+    console.log(`  Cảnh báo: ${promptInfo.audioFailures.length} audio không tải được (${promptInfo.audioFailures.slice(0, 2).join('; ')}).`);
   }
   console.log('  3. Dán JSON đáp án trả về vào đây (hoặc gõ đường dẫn file .json, gõ END nếu terminal chưa tự nhận, Enter/SKIP để dừng):');
 
@@ -1465,10 +1574,11 @@ async function prepareExam(page, options = {}) {
   return prepared;
 }
 
-async function runAnswers(page, answers, totalQuestions, strict = true) {
-  const loaded = await sendToContent(page, { action: 'OL_LOAD_DATABASE', json: answers, strict });
+async function runAnswers(page, answers, totalQuestions, strict = true, options = {}) {
+  const allowBlank = Boolean(options.allowBlank);
+  const loaded = await sendToContent(page, { action: 'OL_LOAD_DATABASE', json: answers, strict, allowBlank });
   if (!loaded?.ok || loaded.count !== totalQuestions) throw Object.assign(new Error(loaded?.error || `Chỉ nạp được ${loaded?.count || 0}/${totalQuestions} đáp án.`), { report: loaded?.report });
-  await sendToContent(page, { action: 'OL_START_BOT', strict });
+  await sendToContent(page, { action: 'OL_START_BOT', strict, allowBlank });
   await page.waitForFunction(() => {
     if (window.__BOT_RUNNING__) return false;
     return window.__CLI_RUNTIME_MESSAGES__.some(message => message.action === 'BOT_DONE' || message.action === 'BOT_ERROR');
@@ -2092,8 +2202,10 @@ async function processTest(page, url, context) {
   const solveCoordinator = context.solveCoordinator || { runExclusive: (_k, fn) => fn() };
   const stdinLock = context.stdinCoordinator || { runExclusive: (_k, fn) => fn() };
   let exportedEarly = null;
+  let difficultyResult = null;
   let model = null;
   const answers = await solveCoordinator.runExclusive(testId, async () => {
+    const rawSolvedEntries = [];
     const freshTestCache = loadTestCache(testId);
     let availableAnswers = context.answerBank.concat(freshTestCache.answers || [], historyAnswers);
     let bank = matchBankAnswers(questions, availableAnswers);
@@ -2117,14 +2229,21 @@ async function processTest(page, url, context) {
         const prompt = buildPrompt(bank.missing, snapshot);
         const promptInfo = exportPromptForExternalAI(prompt, testId, bank.missing);
         const imageExport = await exportPromptImages(testId, bank.missing, { page });
+        const audioExport = await exportPromptAudios(testId, bank.missing, { page });
         promptInfo.imagesDir = imageExport.imagesDir;
         promptInfo.savedImages = imageExport.savedFiles;
         promptInfo.imageFailures = imageExport.failures;
+        promptInfo.audioDir = audioExport.audioDir;
+        promptInfo.savedAudios = audioExport.savedFiles;
+        promptInfo.audioFailures = audioExport.failures;
         if (isExportOnlyPrompt(context)) {
           if (testId && context.exportedPromptTests) context.exportedPromptTests.add(testId);
           log(`  Đã xuất prompt cho AI bên ngoài: ${promptInfo.promptFile}${promptInfo.copied ? ' (đã copy clipboard)' : ''}`);
           if (imageExport.savedFiles.length) {
             log(`  Đã lưu ${imageExport.savedFiles.length} ảnh đề tại: ${imageExport.imagesDir}`);
+          }
+          if (audioExport.savedFiles.length) {
+            log(`  Đã lưu ${audioExport.savedFiles.length} audio đề tại: ${audioExport.audioDir}`);
           }
           log(`  Sau khi có JSON đáp án, chạy: node cli/bulk-runner.js --url ${url} --all-accounts --answers <file-json> --dry-run`);
           exportedEarly = {
@@ -2142,6 +2261,7 @@ async function processTest(page, url, context) {
         }
         const pasted = await stdinLock.runExclusive('__stdin__', () => askExternalAnswerPayload(testId, bank.missing.length, promptInfo, { allowPipedStdin: !!context.stdinPrompt }));
         if (pasted?.length) {
+          rawSolvedEntries.push(...pasted);
           promptSnapshots.set(bank.missing, snapshot);
           const enrichedPasted = validateAndEnrichAnswers(pasted, bank.missing);
           availableAnswers = availableAnswers.concat(enrichedPasted);
@@ -2174,6 +2294,7 @@ async function processTest(page, url, context) {
           if (solved.imageCount) log(`  Đã gửi kèm ${solved.imageCount} ảnh cho Gemini.`);
           solvedAnswers.push(...solved.answers);
         }
+        rawSolvedEntries.push(...solvedAnswers);
         resolved = resolved.concat(validateAndEnrichAnswers(solvedAnswers, bank.missing));
       }
     } else {
@@ -2183,6 +2304,20 @@ async function processTest(page, url, context) {
     resolved.sort((a, b) => a.cau - b.cau);
     const verified = math.validateExam(questions, resolved, { snapshotId: snapshot.id, snapshotSignature: snapshot.signature });
     if (!verified.ok) throw Object.assign(new Error('Không xác minh được toàn bộ đáp án.'), { report: math.matchReport(verified) });
+    if (context.submissionTargets?.score) {
+      context.tokenBudget ||= createTokenBudget();
+      difficultyResult = await resolveQuestionDifficulties({
+        questions,
+        testId,
+        context,
+        rawEntries: rawSolvedEntries.concat(availableAnswers),
+        log
+      });
+      if (difficultyResult) {
+        const d = difficultyResult.difficulty;
+        log(`  Độ khó: phủ ${Math.round(d.coverage * 100)}% (nguồn: ${d.source})${d.degraded ? ' — một phần dùng trọng số suy ra/trung tính' : ''}.`);
+      }
+    }
     saveTestCache(testId, questions, resolved);
     log(`  Đã cache ${resolved.length} đáp án cho bài ${testId || url}.`);
     return resolved;
@@ -2191,23 +2326,43 @@ async function processTest(page, url, context) {
   if (exportedEarly) return exportedEarly;
 
   let runPayload = answers;
+  let planAllowsBlank = false;
   const scoreSettings = context.submissionTargets?.score;
   if (scoreSettings) {
-    const scorePlan = targets.planScoreAnswers(questions, answers, snapshot, scoreSettings);
+    const scorePlan = targets.planScoreAnswers(questions, answers, snapshot, scoreSettings, Math.random, {
+      difficulties: difficultyResult?.byNumber,
+      allowBlank: true
+    });
     if (!scorePlan) {
-      const reason = 'Chưa tính được điểm mục tiêu với loại đề hoặc lựa chọn hiện tại.';
+      const missingWeights = questions.filter(q => !Number.isFinite(q.maxScore)).map(q => q.number);
+      const reason = missingWeights.length
+        ? `Chưa tính được điểm mục tiêu: thiếu trọng số câu ${missingWeights.join(', ')}.`
+        : 'Chưa tính được điểm mục tiêu với loại đề hoặc lựa chọn hiện tại.';
       log(`  Cảnh báo: ${reason}`);
       if (context.submit) return { url, ok: true, skipped: true, reason, submissionPlan, finalUrl: page.url() };
     } else {
       submissionPlan.estimatedScore = scorePlan.estimate;
+      submissionPlan.estimatedScoreMin = scorePlan.estimatedScoreMin;
+      submissionPlan.estimatedScoreMax = scorePlan.estimatedScoreMax;
+      submissionPlan.uncertainScore = scorePlan.uncertainScore;
+      submissionPlan.scoreConfidence = scorePlan.scoreConfidence;
+      if (scorePlan.difficulty) submissionPlan.difficulty = scorePlan.difficulty;
+      if (scorePlan.blankQuestions?.length) submissionPlan.blankQuestions = scorePlan.blankQuestions;
       const statements = scorePlan.changedStatements ? `, đổi ${scorePlan.changedStatements} ý Đúng/Sai` : '';
-      log(`  Điểm dự kiến ${scorePlan.estimate}/10 (${scorePlan.basis}), đổi lựa chọn ở ${scorePlan.changed} câu${statements}.`);
+      const blankNote = scorePlan.blankQuestions?.length ? `, bỏ trống ${scorePlan.blankQuestions.length} câu` : '';
+      const rangeNote = scorePlan.uncertainScore > 0
+        ? ` (khoảng chưa chắc chắn ${scorePlan.estimatedScoreMin}-${scorePlan.estimatedScoreMax})`
+        : '';
+      log(`  Điểm dự kiến ${scorePlan.estimate}/10${rangeNote} (${scorePlan.basis}), đổi lựa chọn ở ${scorePlan.changed} câu${statements}${blankNote}.`);
       if (scorePlan.adjusted) log('  Đã chọn mức điểm khả thi gần mục tiêu nhất.');
-      if (context.submit) runPayload = scorePlan.payload;
+      if (context.submit) {
+        runPayload = scorePlan.payload;
+        planAllowsBlank = Boolean(scorePlan.blankQuestions?.length);
+      }
     }
   }
   const planFields = Object.keys(submissionPlan).length ? { submissionPlan } : {};
-  await runAnswers(page, runPayload, questions.length);
+  await runAnswers(page, runPayload, questions.length, true, { allowBlank: planAllowsBlank });
   log(`  Đã điền và xác nhận ${questions.length}/${questions.length} câu.`);
 
   if (context.submit) {
@@ -2391,6 +2546,9 @@ async function runAccountSession(options) {
     exportPromptOnly: !!options.exportPromptOnly,
     stdinPrompt: !!options.stdinPrompt,
     apiTimeoutMs: options.apiTimeoutMs || 90000,
+    difficultyMode: options.difficultyMode || 'auto',
+    tokenBudget: options.tokenBudget || null,
+    difficultyApiWarned: false,
     loginVerified: false,
     index: 0,
     total: options.links.length
@@ -2540,6 +2698,7 @@ async function main() {
       }
 
       const exportedPromptTests = new Set();
+      const tokenBudget = createTokenBudget();
       const solveCoordinator = createSolveCoordinator();
       const stdinCoordinator = createSolveCoordinator();
       const effectiveConcurrency = effectiveBatchConcurrency(args, batchAccounts.length);
@@ -2577,6 +2736,8 @@ async function main() {
           mode: args.mode,
           exportPromptOnly: args.exportPromptOnly,
           stdinPrompt: args.stdinPrompt,
+          difficultyMode: args.difficultyMode,
+          tokenBudget,
           apiTimeoutMs: args.apiTimeoutMs,
           accountIndex: i + 1,
           accountTotal: batchAccounts.length
@@ -2607,6 +2768,7 @@ async function main() {
     }
   } else {
     let useEnvironmentCredentials = true;
+    const tokenBudget = createTokenBudget();
 
     while (true) {
       const credentials = await askCredentials(useEnvironmentCredentials);
@@ -2626,6 +2788,8 @@ async function main() {
         mode: args.mode,
         exportPromptOnly: args.exportPromptOnly,
         stdinPrompt: args.stdinPrompt,
+        difficultyMode: args.difficultyMode,
+        tokenBudget,
         apiTimeoutMs: args.apiTimeoutMs
       });
       allResults.push(...sessionResults);
@@ -2691,8 +2855,10 @@ module.exports = {
   askExternalAnswerPayload,
   exportPromptForExternalAI,
   exportPromptImages,
+  exportPromptAudios,
   callGemini,
   runAccountSession,
+  resolveQuestionDifficulties,
   loadTestCache,
   saveTestCache,
   loadAccountCache,

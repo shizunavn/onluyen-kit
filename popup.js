@@ -116,7 +116,8 @@ function exportAdviceReasons(advice) {
   if (!advice) return [];
   const reasons = [];
   if (advice.imageCount > 0) reasons.push(`có ${advice.imageCount} ảnh`);
-  else if (advice.partial && advice.needDownload) reasons.push('có ảnh trong đề');
+  else if (advice.partial && advice.needDownload) reasons.push('có ảnh/audio trong đề');
+  if (advice.audioCount > 0) reasons.push(`có ${advice.audioCount} audio`);
   if (advice.partCount > 1) reasons.push(`prompt dài chia ${advice.partCount} phần (Copy chỉ chép phần 1)`);
   return reasons;
 }
@@ -407,8 +408,9 @@ async function runPromptExport(onReady) {
 $('btnCopyPrompt').addEventListener('click', () => runPromptExport(async res => {
   await copyText(res.parts?.[0] || res.prompt);
   const imageCount = res.images?.length || 0;
+  const audioCount = res.audios?.length || 0;
   const partCount = res.parts?.length || 1;
-  const advice = { known: true, needDownload: imageCount > 0 || partCount > 1, imageCount, partCount };
+  const advice = { known: true, needDownload: imageCount > 0 || audioCount > 0 || partCount > 1, imageCount, ...(audioCount ? { audioCount } : {}), partCount };
   state.exportAdvice = advice;
   renderPromptExportHint(advice);
 
@@ -427,7 +429,8 @@ $('btnCopyPrompt').addEventListener('click', () => runPromptExport(async res => 
 $('btnDownloadPrompt').addEventListener('click', () => runPromptExport(async res => {
   const parts = res.parts?.length ? res.parts : [res.prompt];
   const imageCount = res.images?.length || 0;
-  const advice = { known: true, needDownload: imageCount > 0 || parts.length > 1, imageCount, partCount: parts.length };
+  const audioCount = res.audios?.length || 0;
+  const advice = { known: true, needDownload: imageCount > 0 || audioCount > 0 || parts.length > 1, imageCount, ...(audioCount ? { audioCount } : {}), partCount: parts.length };
   state.exportAdvice = advice;
   renderPromptExportHint(advice);
   for (let i = 0; i < parts.length; i++) {
@@ -446,15 +449,29 @@ $('btnDownloadPrompt').addEventListener('click', () => runPromptExport(async res
   ));
   const savedImages = imageResults.filter(result => result.status === 'fulfilled').length;
   const failedImages = imageResults.length - savedImages;
+  const audioResults = await Promise.allSettled((res.audios || []).map(audio =>
+    runtimeSendMessage({
+      action: 'OL_DOWNLOAD_AUDIO',
+      url: audio.src,
+      filename: audio.filename
+    }).then(result => {
+      if (!result?.ok) throw new Error(result?.error || 'Không tải được audio.');
+      return result;
+    })
+  ));
+  const savedAudios = audioResults.filter(result => result.status === 'fulfilled').length;
+  const failedAudios = audioResults.length - savedAudios;
   const partText = parts.length > 1 ? `${parts.length} file prompt` : 'file prompt (OnluyenKit-prompt.txt)';
   const imageText = res.images?.length ? ` và ${savedImages}/${res.images.length} ảnh` : '';
-  $('progressBox').className = `progress-box show${failedImages ? ' warn' : ''}`;
-  $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu và tải ${partText}${imageText} vào Downloads.${failedImages ? ` Không tải được ${failedImages} ảnh; cần lấy lại ảnh trước khi giải.` : ''}`;
+  const audioText = res.audios?.length ? ` và ${savedAudios}/${res.audios.length} audio` : '';
+  const failedMedia = failedImages + failedAudios;
+  $('progressBox').className = `progress-box show${failedMedia ? ' warn' : ''}`;
+  $('progressBox').textContent = `✅ Đã tạo prompt cho ${res.count} câu và tải ${partText}${imageText}${audioText} vào Downloads.${failedMedia ? ` Không tải được ${failedImages} ảnh và ${failedAudios} audio; cần lấy lại tệp trước khi giải.` : ''}`;
   showMessage(
-    failedImages
-      ? `Đã tải ${partText}; lưu được ${savedImages}/${imageResults.length} ảnh.`
-      : `Đã tải ${partText}${imageText} vào Downloads!`,
-    failedImages ? 'error' : 'success'
+    failedMedia
+      ? `Đã tải ${partText}; lưu được ${savedImages}/${imageResults.length} ảnh và ${savedAudios}/${audioResults.length} audio.`
+      : `Đã tải ${partText}${imageText}${audioText} vào Downloads!`,
+    failedMedia ? 'error' : 'success'
   );
 }));
 

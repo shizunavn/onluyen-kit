@@ -37,6 +37,21 @@
     return files;
   }
 
+  function promptAudioFiles(questions) {
+    const files = [];
+    for (const question of questions || []) {
+      domUtils.uniqueAudios(question.audios).forEach((audio, index) => {
+        files.push({
+          question: question.number,
+          index: index + 1,
+          filename: `Onluyen-Prompt/cau-${String(question.number).padStart(2, '0')}-audio-${String(index + 1).padStart(2, '0')}.${domUtils.audioExtension(audio)}`,
+          src: audio.src
+        });
+      });
+    }
+    return files;
+  }
+
   function promptSource(source, number, label) {
     const result = matcher.toPromptContent(source);
     if (!result.ok) {
@@ -71,6 +86,7 @@
       '   ]}',
       '   (Hoặc trả mảng JSON [...] trực tiếp, giữ đúng trường "cau", "id" nếu có, "loai" và "dap_an".)',
       '3. Nếu phương án có ghi "id_dap_an" hoặc "anh_dap_an" (lựa chọn bằng hình ảnh), hãy giữ kèm "id_dap_an" hoặc chỉ trả chữ cái "dap_an" theo đúng đề này; không cần chép chuỗi base64 dài.',
+      '3b. Tùy chọn độ khó (chỉ khi được yêu cầu): thêm "do_kho" là số nguyên 0-4 cho câu MCQ/TF/SHORT (0=rất dễ, 1=dễ, 2=trung bình, 3=khó, 4=rất khó) và "ly_do" ngắn tùy chọn. Không cần độ khó cho ESSAY. Ví dụ: {"cau": 1, "id": "123456", "loai": "MCQ", "dap_an": "A", "do_kho": 3}. Nếu dùng thang khác 0-4 phải ghi kèm "thang_do_kho": <số mức tối đa>.',
       '4. Với câu Trả lời ngắn (SHORT), giữ nguyên dấu phẩy, dấu trừ hoặc ký hiệu cần nhập.',
       '5. Với câu Tự luận / Nhập văn bản (ESSAY), trả về nội dung bài làm đầy đủ dạng chuỗi trong "dap_an" (nếu đề có các ý a, b, c, d bên trong thì ghi rõ từng ý và giải thích ngắn gọn nếu cần).',
       '',
@@ -113,10 +129,17 @@
         }
         lines.push('Phải quan sát hình ảnh này trước khi chọn đáp án.');
       }
+      const questionAudios = promptAudioFiles([q]);
+      if (questionAudios.length) {
+        lines.push('Audio của câu này (phải nghe trước khi trả lời):');
+        for (const audio of questionAudios) {
+          lines.push(`- ${audio.src}${includeFilenames ? ` (file: ${audio.filename})` : ''}`);
+        }
+      }
       lines.push('');
     }
 
-    return { prompt: lines.join('\n'), report, images: promptImageFiles(questions) };
+    return { prompt: lines.join('\n'), report, images: promptImageFiles(questions), audios: promptAudioFiles(questions) };
   }
 
   function splitPrompt(prompt, limit = 60000) {
@@ -226,10 +249,117 @@
     }
   }
 
+  function normalizeDifficultyValue(raw, declaredScaleMax) {
+    let value = raw;
+    let scaleMax = declaredScaleMax;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if (scaleMax == null) scaleMax = value.scaleMax ?? value.thang ?? null;
+      value = value.score ?? value.do_kho ?? value.difficulty;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim().replace(',', '.');
+      if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return null;
+      value = Number(trimmed);
+    }
+    if (!Number.isFinite(value)) return null;
+    if (value >= 0 && value <= 4 && scaleMax == null) return value;
+    const max = Number(scaleMax);
+    if (Number.isFinite(max) && max > 0 && value >= 0 && value <= max) return Math.min(4, Math.max(0, value * 4 / max));
+    return null;
+  }
+
+  // Parse an AI reply into answers plus optional per-question difficulty.
+  // Difficulty is advisory only: invalid or out-of-scale values become
+  // warnings, and when questions are supplied only matching entries attach.
+  function parseAIResponse(inputJson, questions = null) {
+    const answers = parseJsonAnswerPayload(inputJson);
+    const warnings = [];
+    const difficulties = [];
+    const questionById = new Map();
+    const questionByNumber = new Map();
+    for (const question of questions || []) {
+      if (question.sourceId) questionById.set(String(question.sourceId), question);
+      questionByNumber.set(Number(question.number), question);
+    }
+    for (const entry of answers) {
+      if (!entry || typeof entry !== 'object') continue;
+      const raw = entry.do_kho ?? entry.doKho ?? entry.difficulty;
+      if (raw === undefined || raw === null) continue;
+      const scaleMax = entry.thang_do_kho ?? entry.difficulty_scale_max ?? entry.scaleMax ?? null;
+      const score = normalizeDifficultyValue(raw, scaleMax);
+      const id = entry.id ?? entry.question_id ?? entry.sourceId ?? null;
+      const number = entry.cau ?? entry.number ?? null;
+      if (score === null) {
+        warnings.push(`Câu ${number ?? '?'}: giá trị độ khó không hợp lệ hoặc ngoài thang 0-4, đã bỏ qua.`);
+        continue;
+      }
+      if (questions) {
+        const question = (id != null ? questionById.get(String(id)) : null) || questionByNumber.get(Number(number));
+        if (!question) {
+          warnings.push(`Câu ${number ?? '?'}: độ khó không khớp ID/số câu nào trong đề, đã bỏ qua.`);
+          continue;
+        }
+        difficulties.push({
+          cau: question.number,
+          id: question.sourceId || id,
+          score,
+          ...(entry.ly_do || (raw && typeof raw === 'object' && (raw.reason || raw.ly_do))
+            ? { reason: String(entry.ly_do || raw.reason || raw.ly_do) } : {}),
+          source: 'external-ai'
+        });
+      } else {
+        difficulties.push({
+          cau: number != null ? Number(number) : null,
+          id,
+          score,
+          ...(entry.ly_do ? { reason: String(entry.ly_do) } : {}),
+          source: 'external-ai'
+        });
+      }
+    }
+    return { answers, difficulties, warnings };
+  }
+
+  function buildDifficultyPrompt(questions, snapshotId, options = {}) {
+    const inspection = extract.inspectPromptSources(questions);
+    const report = matcher.matchReport(inspection, options.versions || {});
+    if (!report.ok) throw Object.assign(new Error('Kiểm tra đề thất bại.'), { report });
+    const lines = [
+      'Hãy đánh giá độ khó của từng câu dưới đây theo thang 0-4: 0=rất dễ, 1=dễ, 2=trung bình, 3=khó, 4=rất khó, đối với học sinh có trình độ dự kiến của đề.',
+      'Chỉ xét nội dung và hình ảnh của từng câu.',
+      `Trả về DUY NHẤT JSON trong khối \`\`\`json: {"snapshot_id": "${snapshotId}", "answers": [{"cau": 1, "id": "123456", "do_kho": 3, "ly_do": "lý do ngắn tùy chọn"}]}.`,
+      'Không cần trả đáp án. Không chấm độ khó cho câu tự luận (ESSAY) nếu có.',
+      '',
+      'DANH SÁCH CÂU HỎI:',
+      ''
+    ];
+    for (const q of questions) {
+      lines.push(`=== CÂU ${q.number} ===`);
+      if (q.sourceId) lines.push(`ID câu: ${q.sourceId}`);
+      lines.push(`Đề bài: ${promptSource(q.math_content?.question || q.prompt, q.number)}`);
+      if (q.choices?.length) {
+        lines.push('Các phương án:');
+        for (const ch of q.choices) {
+          const content = matcher.toPromptContent(ch.math_content || ch.text);
+          lines.push(`${ch.label}. ${content.ok ? content.text : '[Lựa chọn bằng hình ảnh]'}`);
+        }
+      }
+      const questionImages = promptImageFiles([q]);
+      for (const image of questionImages) lines.push(`- Ảnh của câu này: ${image.filename}`);
+      const questionAudios = promptAudioFiles([q]);
+      for (const audio of questionAudios) lines.push(`- Audio của câu này: ${audio.src} (${audio.filename})`);
+      lines.push('');
+    }
+    return { prompt: lines.join('\n'), report, images: promptImageFiles(questions), audios: promptAudioFiles(questions) };
+  }
+
   return {
     promptImageFiles,
+    promptAudioFiles,
     buildAIPrompt,
+    buildDifficultyPrompt,
     splitPrompt,
-    parseJsonAnswerPayload
+    parseJsonAnswerPayload,
+    parseAIResponse
   };
 });

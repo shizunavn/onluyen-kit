@@ -45,6 +45,7 @@ const {
   copyTextToClipboard,
   exportPromptForExternalAI,
   exportPromptImages,
+  exportPromptAudios,
   markAccountCompleted
 } = require('../cli/bulk-runner');
 
@@ -689,6 +690,146 @@ assert.throws(
   assert.equal(submission.planScoreAnswers(tfQuestions.map(({ maxScore, ...question }) => question),
     tfAnswers, tfSnapshot, { target: 9, jitter: 0.5 }), null, 'never guesses TF question weights');
 
+  // --- Unified weighted planner: MCQ-only exams with uneven weights use DP ---
+  assert.equal(submission.numericValuesEqual('1/2', '0,5'), true);
+  assert.equal(submission.numericValuesEqual('2/4', '1/2'), true);
+  assert.equal(submission.numericValuesEqual('1', '1.0'), true);
+  assert.equal(submission.numericValuesEqual('-0', '0'), true);
+  assert.equal(submission.numericValuesEqual('1+1', '2'), false, 'non-plain expressions are not treated as numeric');
+  for (const candidate of submission.shortWrongCandidates('1/2')) {
+    assert.equal(submission.numericValuesEqual('1/2', candidate), false, 'generated SHORT substitute must really differ');
+  }
+  const unevenQuestions = scoringQuestions.slice(0, 2).map((q, i) => ({ ...q, maxScore: [1, 3][i] }));
+  const unevenSnapshot = { id: 'uneven-snapshot', signature: scoringMath.signature(unevenQuestions) };
+  const unevenPlan = submission.planScoreAnswers(unevenQuestions, scoringAnswers.slice(0, 2), unevenSnapshot, { target: 5, jitter: 0 }, () => 0);
+  assert.equal(unevenPlan.adjusted, true, 'no achievable total at exactly 5 with weights 1 and 3');
+  assert.equal(unevenPlan.estimate, 7.5, 'weighted DP, not equal split, drives MCQ-only plans');
+
+  // --- SHORT wrong answers, ESSAY uncertainty range, blank markers ---
+  const shortQuestions = [
+    { number: 1, sourceId: 'short-1', prompt: 'Kết quả là bao nhiêu?', answerType: 'SHORT', maxScore: 1, choices: [] },
+    { number: 2, sourceId: 'short-2', prompt: 'Giá trị là bao nhiêu?', answerType: 'SHORT', maxScore: 1, choices: [] }
+  ];
+  const shortSnapshot = { id: 'short-snapshot', signature: scoringMath.signature(shortQuestions) };
+  const shortAnswers = [
+    { cau: 1, id: 'short-1', loai: 'SHORT', dap_an: '2' },
+    { cau: 2, id: 'short-2', loai: 'SHORT', dap_an: '1/2' }
+  ];
+  const shortPlan = submission.planScoreAnswers(shortQuestions, shortAnswers, shortSnapshot, { target: 5, jitter: 0 }, () => 0);
+  assert.equal(shortPlan.estimate, 5);
+  assert.equal(shortPlan.changed, 1);
+  assert.equal(submission.numericValuesEqual(shortAnswers[0].dap_an, shortPlan.payload[0].dap_an), false);
+
+  const essayQuestions = [
+    { ...scoringQuestions[0], maxScore: 2 },
+    { number: 2, sourceId: 'essay-1', prompt: 'Trình bày bài làm.', answerType: 'ESSAY', maxScore: 2, choices: [] }
+  ];
+  const essaySnapshot = { id: 'essay-snapshot', signature: scoringMath.signature(essayQuestions) };
+  const essayPlan = submission.planScoreAnswers(essayQuestions, [
+    scoringAnswers[0],
+    { cau: 2, id: 'essay-1', loai: 'ESSAY', dap_an: 'Bài làm tự luận đầy đủ.' }
+  ], essaySnapshot, { target: 10, jitter: 0 }, () => 0);
+  assert.equal(essayPlan.estimate, 10);
+  assert.equal(essayPlan.estimatedScoreMin, 5, 'ESSAY graded 0 still leaves the non-ESSAY score');
+  assert.equal(essayPlan.estimatedScoreMax, 10);
+  assert.equal(essayPlan.scoreConfidence, 'partial');
+
+  const textShortQuestions = shortQuestions.map(q => ({ ...q }));
+  const textShortSnapshot = { id: 'short-snapshot', signature: scoringMath.signature(textShortQuestions) };
+  const textShortAnswers = [
+    { cau: 1, id: 'short-1', loai: 'SHORT', dap_an: 'màu đỏ' },
+    { cau: 2, id: 'short-2', loai: 'SHORT', dap_an: 'màu xanh' }
+  ];
+  const blankPlan = submission.planScoreAnswers(textShortQuestions, textShortAnswers, textShortSnapshot,
+    { target: 0, jitter: 0 }, () => 0, { allowBlank: true });
+  assert.deepEqual(blankPlan.blankQuestions, [1, 2]);
+  assert.equal(blankPlan.payload[0].bo_trong, true);
+  assert.equal('dap_an' in blankPlan.payload[0], false, 'blank marker carries no answer');
+  assert.equal(scoringMath.validateExam(textShortQuestions, blankPlan.payload, { snapshotId: 'short-snapshot', snapshotSignature: textShortSnapshot.signature }).ok,
+    false, 'blank entries are rejected without allowBlank');
+  assert.equal(scoringMath.validateExam(textShortQuestions, blankPlan.payload, { snapshotId: 'short-snapshot', snapshotSignature: textShortSnapshot.signature, allowBlank: true }).ok, true);
+
+  // --- Difficulty cache/parser, token budget and Decisions client (mocked) ---
+  const difficulty = require('../cli/difficulty');
+  const { createTokenBudget } = require('../cli/gemini-token-budget');
+  const decisions = require('../cli/gemini-decisions');
+  assert.equal(difficulty.normalizeDifficultyScore(2.73), 2.73);
+  assert.equal(difficulty.normalizeDifficultyScore({ score: 8, scaleMax: 10 }), 3.2);
+  assert.equal(difficulty.normalizeDifficultyScore(7), null);
+  assert.equal(difficulty.difficultyWeight(4), 3);
+  assert.equal(difficulty.difficultyWeight(0), 1);
+  const extracted = difficulty.extractDifficultiesFromAnswers([
+    { cau: 1, id: 'short-1', do_kho: 3 },
+    { cau: 1, id: 'short-1', do_kho: 1 },
+    { cau: 99, do_kho: 2 }
+  ], shortQuestions);
+  assert.equal(extracted.difficulties.length, 1);
+  assert.equal(extracted.difficulties[0].score, 3);
+  assert.ok(extracted.warnings.length >= 2, 'conflicts and unmatched difficulty entries warn');
+  const cachedEntry = difficulty.normalizeDifficultyEntry({ score: 2.73, source: 'gemini-decisions' }, shortQuestions[0]);
+  const cacheShape = { schemaVersion: 1, rubricVersion: 1, entries: { [difficulty.entryKey(shortQuestions[0])]: cachedEntry } };
+  assert.equal(difficulty.validCachedDifficulties(cacheShape, shortQuestions).size, 1);
+  assert.equal(difficulty.validCachedDifficulties(cacheShape, [{ ...shortQuestions[0], prompt: 'Nội dung khác hẳn.' }]).size, 0,
+    'changed question content invalidates cached difficulty');
+
+  const budget = createTokenBudget({ limitPerMinute: 1000 });
+  const reservation = budget.reserve(800);
+  assert.equal(reservation.ok, true);
+  assert.equal(budget.reserve(300).ok, false, 'shared budget rejects concurrent over-reservation');
+  budget.settle(reservation.id, 100);
+  assert.equal(budget.reserve(300).ok, true, 'settling against real usage frees budget');
+  const perKeyBudget = createTokenBudget({ limitPerMinute: 1000 });
+  assert.equal(perKeyBudget.reserve(900, { bucket: decisions.keyBucket('key-a') }).ok, true);
+  assert.equal(perKeyBudget.reserve(900, { bucket: decisions.keyBucket('key-b') }).ok, true,
+    'keys from different projects have independent quotas');
+  assert.equal(perKeyBudget.reserve(200, { bucket: decisions.keyBucket('key-a') }).ok, false,
+    'concurrent workers on the same key still contend on that key bucket');
+  budget.calibrate('high', 1120, 2240);
+  assert.equal(budget.imageTokens('high'), 2240, 'image estimate calibrates from real usage');
+
+  const parsedDecisions = decisions.parseDecisionsResponse({
+    answers: { q1: { score: 2.73, confidence: 0.89 } },
+    usage: { total_input_tokens: 100, input_tokens_by_modality: { TEXT: 80, IMAGE: 20 } }
+  }, [shortQuestions[0]]);
+  assert.equal(parsedDecisions.entries[0].score, 2.73);
+  assert.equal(parsedDecisions.entries[0].source, 'gemini-decisions');
+  assert.equal(parsedDecisions.usage.imageTokens, 20);
+
+  let decisionsUrl = null;
+  let decisionsBody = null;
+  const decisionResult = await decisions.scoreQuestionsWithDecisions(shortQuestions, {
+    keys: ['test-key'],
+    budget: createTokenBudget({ limitPerMinute: 45000 }),
+    fetchImpl: async (url, init) => {
+      decisionsUrl = url;
+      decisionsBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        json: async () => ({
+          answers: { q1: { score: 3, confidence: 0.8 }, q2: { score: 1, confidence: 0.9 } },
+          usage: { total_input_tokens: 50, input_tokens_by_modality: { TEXT: 50, IMAGE: 0 } }
+        })
+      };
+    }
+  });
+  assert.match(decisionsUrl, /\/v1beta\/decisions$/);
+  assert.equal(decisionsBody.model, 'gemini-decision-2');
+  assert.equal(decisionsBody.questions.q1.type, 'score');
+  assert.equal(decisionResult.entries.length, 2);
+
+  const promptBuilderDirect = require('../core/prompt-builder');
+  const parsedAi = promptBuilderDirect.parseAIResponse(JSON.stringify({
+    snapshot_id: 'short-snapshot',
+    answers: [{ cau: 1, id: 'short-1', loai: 'SHORT', dap_an: '2', do_kho: 3 }]
+  }), shortQuestions);
+  assert.equal(parsedAi.difficulties[0].score, 3);
+  assert.deepEqual(parsedAi.warnings, []);
+  const parsedLegacy = promptBuilderDirect.parseAIResponse(JSON.stringify([
+    { cau: 1, id: 'short-1', loai: 'SHORT', dap_an: '2' }
+  ]), shortQuestions);
+  assert.deepEqual(parsedLegacy.difficulties, [], 'legacy JSON without do_kho still parses');
+  assert.match(promptBuilderDirect.buildDifficultyPrompt(shortQuestions, 'short-snapshot').prompt, /do_kho/);
+
   let activeWorkers = 0;
   let maxActiveWorkers = 0;
   const concResults = await runWithConcurrency([10, 20, 30, 40, 50], 2, async value => {
@@ -887,6 +1028,19 @@ assert.throws(
     assert.equal(imgOut.savedFiles[0].name, 'cau-13-anh-01.png');
     const writtenPng = fs.readFileSync(path.join(imgDir, 'cau-13-anh-01.png'));
     assert.deepEqual([...writtenPng.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+    const audioDir = path.join(tmpVaultDir, 'prompt-audios');
+    const dataMp3 = 'data:audio/mpeg;base64,SUQz';
+    const audioOut = await exportPromptAudios('sample-test', [{
+      number: 13,
+      audios: [{ src: dataMp3 }],
+      choices: []
+    }], { audioDir });
+    assert.equal(audioOut.savedFiles.length, 1);
+    assert.equal(audioOut.savedFiles[0].name, 'cau-13-audio-01.mp3');
+    assert.deepEqual([...fs.readFileSync(path.join(audioDir, 'cau-13-audio-01.mp3'))], [0x49, 0x44, 0x33]);
+    const noAudioOut = await exportPromptAudios('sample-test', [{ number: 13, audios: [], choices: [] }], { audioDir });
+    assert.equal(noAudioOut.audioDir, null);
 
     assert.equal(parseArgs(['--mode', 'prompt', '--stdin-prompt']).stdinPrompt, true);
     assert.equal(parseArgs(['--mode', 'prompt']).stdinPrompt, false);

@@ -367,7 +367,9 @@
         ctx.assertLiveQuestion(question.number);
         const roots = docxQuestionRoots().filter(rootEl => rootEl.id === question.sourceId);
         if (roots.length !== 1) throw new Error(`Câu ${question.number}: thiếu ID/đáp án DOCX duy nhất.`);
-        prePlans.push({ question, entry, controls: docxAnswerPlan(question, roots[0], entry, ctx.validation) });
+        prePlans.push(entry.blank
+          ? { question, entry, controls: [] }
+          : { question, entry, controls: docxAnswerPlan(question, roots[0], entry, ctx.validation) });
       } else {
         prePlans.push({ question, entry });
       }
@@ -385,6 +387,17 @@
         ctx.assertLiveQuestion(plan.question.number);
         const rootEl = docxQuestionRoots().find(el => el.id === plan.question.sourceId);
         if (!rootEl) throw new Error(`Câu ${plan.question.number}: không tìm thấy thẻ câu DOCX trên trang.`);
+        if (plan.entry.blank) {
+          const hasActive = [...rootEl.querySelectorAll('.option')].some(el => el.classList.contains('active'))
+            || !!rootEl.querySelector('app-docx-question-multiple-choice .active, app-docx-question-true-false-test .active')
+            || !!readFreeTextValue(rootEl);
+          if (hasActive) {
+            throw new Error(`Câu ${plan.question.number}: câu DOCX đã có đáp án lưu trên trang nhưng không xác minh được cách xóa; không thể bỏ trống câu này.`);
+          }
+          ctx.debugLogger.log(`câu ${plan.question.number} DOCX: bỏ trống (chưa có đáp án)`);
+          completed++;
+          continue;
+        }
         const controls = docxAnswerPlan(plan.question, rootEl, plan.entry, ctx.validation);
         for (const control of controls) {
           if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };

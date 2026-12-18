@@ -20,6 +20,7 @@ const DETAIL_COLUMNS = [
   { key: 'state', label: 'Trạng thái' },
   { key: 'score', label: 'Điểm', align: 'right' },
   { key: 'estimatedScore', label: 'Điểm dự kiến', align: 'right' },
+  { key: 'difficulty', label: 'Độ khó' },
   { key: 'plannedSeconds', label: 'Mốc nộp (giây)', align: 'right' },
   { key: 'elapsedSeconds', label: 'Thời lượng (giây)', align: 'right' },
   { key: 'submitted', label: 'Nộp bài' },
@@ -533,7 +534,40 @@ export function mount(root, ctx) {
                 item.score != null ? formatScore(item.score) : item.gradingPending ? 'Chờ chấm' : '—',
             };
           }
-          if (['estimatedScore', 'plannedSeconds', 'elapsedSeconds'].includes(col.key)) {
+          if (col.key === 'estimatedScore') {
+            return {
+              key: col.key,
+              label: col.label,
+              align: 'right',
+              render: (item) => {
+                if (item.estimatedScore == null) return '—';
+                const base = fmtNumber(item.estimatedScore, Number.isInteger(item.estimatedScore) ? 0 : 2);
+                const min = item.estimatedScoreMin;
+                const max = item.estimatedScoreMax;
+                return min != null && max != null && (min !== item.estimatedScore || max !== item.estimatedScore)
+                  ? `${base} (${fmtNumber(min, 2)}–${fmtNumber(max, 2)})`
+                  : base;
+              },
+            };
+          }
+          if (col.key === 'difficulty') {
+            return {
+              key: col.key,
+              label: col.label,
+              render: (item) => {
+                const d = item.difficulty;
+                if (!d) return '—';
+                const coverage = d.coverage == null ? '—' : `${Math.round(d.coverage * 100)}%`;
+                const title = (d.reasons || []).join(' ');
+                return h('span', {
+                  class: d.degraded ? 'olk-muted' : undefined,
+                  title: title || undefined,
+                  text: `${coverage}${d.degraded ? ' · thiếu một phần' : ''}`,
+                });
+              },
+            };
+          }
+          if (['plannedSeconds', 'elapsedSeconds'].includes(col.key)) {
             return {
               key: col.key,
               label: col.label,

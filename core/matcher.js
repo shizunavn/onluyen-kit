@@ -794,6 +794,31 @@
         }
       }
 
+      const isBlankEntry = entry.bo_trong === true || entry.blank === true;
+      if (isBlankEntry) {
+        const supplied = entry.dap_an ?? entry.answer ?? entry.a;
+        if (supplied != null && String(supplied).trim() !== '') {
+          const issue = add(q, { code: 'BLANK_WITH_ANSWER', reason: 'Mục bỏ trống không được kèm dap_an.' });
+          recordSkipped(q, issue);
+        } else if (!options.allowBlank) {
+          const issue = add(q, { code: 'BLANK_NOT_ALLOWED', reason: 'Chỉ lượt CLI có kế hoạch điểm mục tiêu đã xác minh mới được bỏ trống câu.' });
+          recordSkipped(q, issue);
+        } else if (issues.length === start) {
+          mappings.push({
+            question: q,
+            entry,
+            answer: null,
+            blank: true,
+            verification: {
+              version: 1,
+              basis: 'blank',
+              reason: 'ID/nội dung câu khớp và câu được đánh dấu bỏ trống theo kế hoạch đã xác minh'
+            }
+          });
+        }
+        continue;
+      }
+
       const answer = entry.dap_an ?? entry.answer ?? entry.a;
       if (q.answerType === 'SHORT' || q.answerType === 'ESSAY') {
         let textAnswer = '';

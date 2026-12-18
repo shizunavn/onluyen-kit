@@ -384,6 +384,7 @@
         math_content: q.math_content,
         choices: q.choices,
         images: q.images || [],
+        audios: q.audios || [],
         raw: null
       }));
     }
@@ -574,6 +575,7 @@
 
   function summarizeExportAdvice(questions) {
     const imageCount = promptBuilder.promptImageFiles(questions).length;
+    const audioCount = promptBuilder.promptAudioFiles(questions).length;
     let partCount = 1;
     try {
       const preview = promptBuilder.buildAIPrompt(questions, '0'.repeat(32), { versions: {} });
@@ -583,8 +585,9 @@
     }
     return {
       known: true,
-      needDownload: imageCount > 0 || partCount > 1,
+      needDownload: imageCount > 0 || audioCount > 0 || partCount > 1,
       imageCount,
+      ...(audioCount ? { audioCount } : {}),
       partCount
     };
   }
@@ -612,9 +615,11 @@
       return value;
     }
 
-    const visibleHasImages = extractStructuredTestQuestions().some(q => q.images?.length > 0);
-    if (visibleHasImages) {
-      return { known: true, partial: true, needDownload: true, imageCount: null, partCount: null };
+    const visibleQuestions = extractStructuredTestQuestions();
+    const visibleHasImages = visibleQuestions.some(q => q.images?.length > 0);
+    const visibleHasAudios = visibleQuestions.some(q => q.audios?.length > 0);
+    if (visibleHasImages || visibleHasAudios) {
+      return { known: true, partial: true, needDownload: true, imageCount: null, ...(visibleHasAudios ? { audioCount: null } : {}), partCount: null };
     }
     return { known: false };
   }
@@ -768,6 +773,11 @@
       math_content: { version: 1, question: questionSource },
       verification
     };
+    if (mapping.blank) {
+      delete exported.dap_an;
+      exported.bo_trong = true;
+      return { q: question.number, type, answer: null, blank: true, sourceId, answerText: null, questionText: question.prompt, verification, exported };
+    }
     if (type === 'SHORT' || type === 'ESSAY') {
       return { q: question.number, type, answer, sourceId, answerText: null, questionText: question.prompt, verification, exported };
     }
@@ -931,7 +941,7 @@
     try {
       if (forceRefresh) invalidateExamSnapshot();
       else refreshExamSnapshot();
-      const inputKey = JSON.stringify({ items, strict });
+      const inputKey = JSON.stringify({ items, strict, allowBlank: Boolean(options?.allowBlank) });
       if (commit && databaseValidation && databaseValidation.revision === revision && databaseValidation.key === key
           && databaseValidation.sourceContext === examSourceContext()
           && [databaseValidation.inputKey, databaseValidation.exportKey].includes(inputKey)) {
@@ -960,6 +970,7 @@
         snapshotId: activeSnapshot?.id,
         snapshotSignature: activeSnapshot?.signature,
         allowImplicitSnapshot: !!activeSnapshot,
+        allowBlank: Boolean(options?.allowBlank),
         mode: strict ? 'strict' : 'bestEffort'
       });
       lastMatchReport = math.matchReport(validation, { extensionVersion: chrome.runtime.getManifest?.().version || 'development' });
@@ -1004,7 +1015,7 @@
             skipped: validation.skipped || [],
             sourceContext: examSnapshotContext,
             inputKey,
-            exportKey: JSON.stringify({ items: promptBuilder.parseJsonAnswerPayload(databaseExportJson()), strict }),
+            exportKey: JSON.stringify({ items: promptBuilder.parseJsonAnswerPayload(databaseExportJson()), strict, allowBlank: Boolean(options?.allowBlank) }),
             report: lastMatchReport
           };
         } catch (error) {
@@ -1354,6 +1365,8 @@
             count: questions.length,
             imageCount: built.images.length,
             images: built.images,
+            audioCount: built.audios?.length || 0,
+            audios: built.audios || [],
             ...(message.action === 'OL_PREPARE_EXAM' ? { questions, snapshot: { id: promptSnapshot.id, signature: promptSnapshot.signature } } : {})
           });
         } catch (error) {
@@ -1411,14 +1424,14 @@
     }
 
     if (message?.action === 'OL_LOAD_DATABASE') {
-      validateDatabase(message.json, true, false, { strict: Boolean(message.strict) })
+      validateDatabase(message.json, true, false, { strict: Boolean(message.strict), allowBlank: Boolean(message.allowBlank) })
         .then(sendResponse)
         .catch(err => sendResponse({ ok: false, error: err.message, report: err.report }));
       return true;
     }
 
     if (message?.action === 'OL_VALIDATE_DATABASE') {
-      validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), false, true, { strict: message.strict !== false })
+      validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), false, true, { strict: message.strict !== false, allowBlank: Boolean(message.allowBlank) })
         .then(sendResponse)
         .catch(err => sendResponse({ ok: false, error: err.message, report: err.report }));
       return true;
@@ -1449,7 +1462,7 @@
       (resuming ? readBotRun() : Promise.resolve(null))
         .then(resume => {
           if (resuming && !resume) throw new Error('Không tìm thấy phiên chạy trước của đề này để tiếp tục.');
-          return validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), true, false, { strict })
+          return validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), true, false, { strict, allowBlank: Boolean(message.allowBlank) })
             .then(result => {
               if (!result.count) throw new Error('Database đáp án đang trống.');
               if (botRevision !== examRevision) throw new Error('Đã chuyển bài trong khi kiểm tra.');

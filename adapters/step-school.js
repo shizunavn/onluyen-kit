@@ -181,6 +181,7 @@
           ...choices.map(choice => `${choice.label}${answerType === 'TF' ? ')' : '.'} ${choice.text}`)
         ].join('\n'));
         const images = domUtils.imagesFromRoot(rootEl);
+        const audios = domUtils.audiosFromRoot(rootEl);
         return {
           number,
           sourceId,
@@ -188,6 +189,7 @@
           prompt,
           choices,
           images,
+          audios,
           text: fullText,
           origin: 'dom',
           math_content: {
@@ -309,7 +311,13 @@
   function recordedMcqAnswerMatches(rootEl, answerEntry, validation) {
     const choices = currentMcqChoices(rootEl);
     const result = verifiedLiveMcqChoice(choices, answerEntry, validation);
-    const selected = choices.filter(choice => mathplay.isMcqOptionSelected(choice.element));
+    // A re-answer keeps `highlighed` on the recorded option while the pending
+    // choice carries only `selected`; prefer the pending selection.
+    const pending = choices.filter(choice => choice.element.classList.contains('selected')
+      && !choice.element.classList.contains('highlighed'));
+    const selected = pending.length
+      ? pending
+      : choices.filter(choice => mathplay.isMcqOptionSelected(choice.element));
     return !!result && selected.length === 1 && selected[0] === result;
   }
 
@@ -554,6 +562,42 @@
     return { ok: false, changed: false };
   }
 
+  function questionAppearsUnanswered(rootEl) {
+    if (!rootEl) return false;
+    const shortInput = mathplay.shortAnswerInput(rootEl);
+    if (shortInput && domUtils.cleanText(shortInput.value)) return false;
+    if (mcqOptionElements(rootEl).some(option => mathplay.isMcqOptionSelected(option))) return false;
+    if (rootEl.querySelector('input[type="radio"]:checked, input[type="checkbox"]:checked')) return false;
+    const textarea = rootEl.querySelector('textarea');
+    if (textarea && domUtils.cleanText(textarea.value)) return false;
+    return true;
+  }
+
+  async function confirmBlankQuestion(i, total, ctx) {
+    const rootEl = getCurrentQuestionRoot();
+    if (!questionAppearsUnanswered(rootEl)) {
+      throw new Error(`Câu ${i}: câu đã có đáp án được lưu trên trang nhưng không xác minh được cách xóa bằng giao diện; không thể bỏ trống câu này.`);
+    }
+    if (i >= total) {
+      ctx.debugLogger.log(`câu ${i}: bỏ trống (câu cuối, chưa có đáp án)`);
+      return { ok: true, blank: true };
+    }
+    const identityBefore = currentQuestionIdentity();
+    const skipButton = findSkipButton();
+    if (skipButton) skipButton.click();
+    else findSidebarButtonForQuestion(i + 1)?.click();
+    const moved = await domUtils.waitForCondition(() => {
+      const identity = currentQuestionIdentity();
+      return !!identity && identity !== identityBefore && currentQuestionMatches(i + 1);
+    }, 12000, 25, ctx.isActive);
+    if (!moved) {
+      if (!ctx.isActive()) return { stopped: true };
+      throw new Error(`Câu ${i}: đã xác nhận trống nhưng không chuyển được sang câu ${i + 1} sau khi bỏ qua.`);
+    }
+    ctx.debugLogger.log(`câu ${i}: bỏ trống và chuyển sang câu ${i + 1}`);
+    return { ok: true, blank: true };
+  }
+
   async function fillAndConfirmQuestion(i, total, answerEntry, ctx) {
     const guardCtx = {
       isActive: ctx.isActive,
@@ -587,6 +631,10 @@
     if (!ctx.isActive()) return { stopped: true };
 
     ctx.debugLogger.log(`câu ${i}: mở › id=${currentQuestionSourceId() || 'không'} loại=${answerEntry.type || 'MCQ'}`);
+
+    if (answerEntry.blank) {
+      return await confirmBlankQuestion(i, total, ctx);
+    }
 
     const currentRoot = getCurrentQuestionRoot();
     const hasCountdown = !!currentRoot.querySelector('.submit-bar app-count-down');
@@ -684,6 +732,7 @@
     getTrueFalseRows,
     trueFalseAnswerPlan,
     recordedAnswerMatches,
+    questionAppearsUnanswered,
     findAnswerButton,
     findSkipButton,
     findCompletionButton,

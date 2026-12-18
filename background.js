@@ -97,6 +97,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message?.action === 'OL_DOWNLOAD_AUDIO') {
+    const url = String(message.url || '');
+    if (!/^data:audio\//i.test(url) && !/^https?:\/\//i.test(url)) {
+      sendResponse({ ok: false, error: 'Nguồn audio không hợp lệ.' });
+      return false;
+    }
+    chrome.downloads.download({
+      url,
+      filename: safeDownloadFilename(message.filename, 'Onluyen-Prompt/audio.mp3'),
+      conflictAction: 'uniquify',
+      saveAs: false
+    }).then(id => sendResponse({ ok: true, id }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if (message?.action === 'OL_INJECT_HOOK') {
     // Orion iOS 1.5.7 chặn <script src> do CSP -> tiêm inject.js vào MAIN world từ background.
     if (!Number.isInteger(tabId) || !chrome.scripting?.executeScript) {

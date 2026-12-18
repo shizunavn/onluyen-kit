@@ -1,6 +1,6 @@
 # OnluyenKit
 
-Extension Chrome/Edge (Manifest V3) và bộ công cụ Node.js CLI cho `app.onluyen.vn`. Dự án trích xuất đề thi kèm hình ảnh và công thức Toán/Lý (LaTeX/MathML), giải bằng Gemini API hoặc AI bên ngoài, rồi tự điền đáp án vào trang làm bài. Extension không bao giờ tự bấm nộp bài.
+Extension Chrome/Edge (Manifest V3) và bộ công cụ Node.js CLI cho `app.onluyen.vn`. Dự án trích xuất đề thi kèm hình ảnh, audio (câu nghe) và công thức Toán/Lý (LaTeX/MathML), giải bằng Gemini API hoặc AI bên ngoài, rồi tự điền đáp án vào trang làm bài. Extension không bao giờ tự bấm nộp bài.
 
 Hỗ trợ trắc nghiệm (`MCQ`), đúng/sai (`TF`), trả lời ngắn (`SHORT` trên giao diện MathPlay), bài thi toàn trang (`/school/test/docx/...`) và tự luyện (`/practices/...`). Khi điền bài, extension đối chiếu theo mã câu hỏi, mã lựa chọn và nội dung đã chuẩn hóa để không bị lệch nếu đề đảo thứ tự; câu nào lỗi hoặc thiếu đáp án sẽ được bỏ qua và liệt kê lại để bạn tự kiểm tra.
 
@@ -37,7 +37,7 @@ Mở popup OnluyenKit khi đang ở trang làm bài hoặc trang kết quả tr�
 
 ### Giải bằng AI ngoài (ChatGPT, Claude, Gemini Web)
 
-Bấm Copy Prompt (chép thẳng vào clipboard) hoặc Tải file (lưu file `.txt` kèm ảnh). Gửi nội dung đó cho AI, dán mảng hoặc object JSON trả về vào ô nhập trong popup, bấm Nạp Database rồi bấm Bắt đầu Tự Điền.
+Bấm Copy Prompt (chép thẳng vào clipboard) hoặc Tải file (lưu file `.txt` kèm ảnh/audio). Gửi nội dung đó cho AI, dán mảng hoặc object JSON trả về vào ô nhập trong popup, bấm Nạp Database rồi bấm Bắt đầu Tự Điền.
 
 ### Giải trực tiếp qua Gemini API
 
@@ -127,6 +127,8 @@ node cli/bulk-runner.js --links bulk-tests.txt --answers answers.json --dry-run 
 | `--submit-after-min <phút>` / `--submit-jitter-min <phút>` | Tắt / `2` khi bật | Chọn mốc nộp từ phút mục tiêu đến phút mục tiêu cộng biên độ, có điều chỉnh theo giới hạn của đề. |
 | `--target-score <điểm>` / `--score-jitter <điểm>` | Tắt / `0.5` khi bật | Chọn điểm dự kiến trong khoảng mục tiêu ± biên độ trên thang 0–10. Biên độ 0 dùng một mốc điểm. |
 | `--no-submit-target` / `--no-score-target` |  | Tắt mục tương ứng cho lượt chạy hiện tại. |
+| `--difficulty-mode <auto\|decisions\|offline>` | `auto` | Nguồn độ khó khi bật `--target-score`: `auto` dùng cache → JSON đã có → Gemini Decisions cho phần thiếu; `decisions` ưu tiên chấm lại bằng Decisions; `offline` không gửi dữ liệu ra ngoài. |
+| `--no-difficulty-api` | Tắt | Tắt riêng việc gửi dữ liệu chấm độ khó (tương đương `--difficulty-mode offline`). |
 | `--auto` / `--no-paste` | Tắt | Không dừng chờ dán JSON thủ công, tự dùng cache/History/Gemini. |
 | `--force` | Tắt | Bỏ qua cache skip cục bộ của tài khoản để kiểm tra lại bài trực tiếp. |
 | `--headed` / `--headless` | `--headed` | Hiện hoặc ẩn cửa sổ trình duyệt. |
@@ -139,7 +141,7 @@ node cli/bulk-runner.js --submit-after-min 15 --submit-jitter-min 2 --target-sco
 
 Menu CLI và mục **Thiết lập** trên dashboard lưu mặc định vào `submissionTargets` trong `config.json`. Có thể chỉnh ở từng lượt trong menu hoặc màn **Lượt chạy**. Runner đọc thời lượng ở trang chi tiết hoặc trong API danh sách bài, rồi dùng đồng hồ làm bài và hạn nộp đọc được để giới hạn mốc chờ. Khi chưa xác định được đồng hồ của đề, runner hiển thị cảnh báo.
 
-Với đề chỉ có câu trắc nghiệm một đáp án, runner ước tính chia đều. Với đề có câu Đúng/Sai 4 ý, runner dùng điểm tối đa từng câu từ API và thang 0%, 10%, 25%, 50%, 100% theo số ý đúng như trong [bài mẫu Onluyen](https://flexilearn.onluyen.vn/scorm/scormfiles/6e7437e665255ac5d823ac6a/index.html). Đề thiếu trọng số hoặc có dạng câu chưa hỗ trợ được bỏ qua khi bật mục tiêu điểm và nộp thật. Dry-run vẫn điền bộ đáp án gốc và hiển thị điểm dự kiến.
+Một planner DP hợp nhất xử lý mọi loại đề: trắc nghiệm dùng điểm tối đa từng câu từ API (đề không có trọng số nào thì chia đều), Đúng/Sai 4 ý dùng thang 0%, 10%, 25%, 50%, 100% như trong [bài mẫu Onluyen](https://flexilearn.onluyen.vn/scorm/scormfiles/6e7437e665255ac5d823ac6a/index.html), trả lời ngắn dùng đáp án thay thế sai đã kiểm chứng số học hoặc bỏ trống đã xác minh trên trang, còn tự luận giữ nguyên và chỉ mở rộng khoảng điểm dự kiến (`estimatedScoreMin`–`estimatedScoreMax`). Khi có độ khó (cache `cache/difficulty/`, trường `do_kho` trong JSON AI, hoặc Gemini Decisions `gemini-decision-2`), câu khó được ưu tiên chịu phần điểm giảm; thiếu độ khó thì dùng trọng số trung bình/trung tính kèm cảnh báo, không heuristic. Đề thiếu trọng số hoặc có dạng câu chưa hỗ trợ được bỏ qua khi bật mục tiêu điểm và nộp thật. Dry-run vẫn điền bộ đáp án gốc và hiển thị điểm dự kiến.
 
 Sau khi nộp, runner chờ tối đa 10 giây để đọc điểm thật từ API History của Onluyen. Dashboard tự làm mới khi lượt chạy xong và cột **Điểm** hiển thị điểm trung bình thực tế (bài chấm muộn vẫn hiện `Chờ chấm`). Nếu Onluyen chấm chậm hơn, dashboard tự chạy `cli/score-refresh.js` vài lần; có thể bấm **Cập nhật điểm** ở màn Kết quả hoặc chạy tay:
 
