@@ -67,6 +67,28 @@ export function mount(root, ctx) {
   let stateError = null;
   let logsData = null;
   let logsError = null;
+  let refreshTimer = null;
+  let feedStatus = 'idle';
+  let feedRunId = null;
+
+  function formatScore(value) {
+    if (value == null || value === '') return '—';
+    const score = Number(value);
+    if (!Number.isFinite(score)) return '—';
+    return fmtNumber(score, Number.isInteger(score) ? 0 : 2);
+  }
+
+  function logScoreLabel(row) {
+    const scored = num(row?.scored);
+    const average = row?.averageScore;
+    const pending = row?.pendingScores != null ? num(row.pendingScores) : num(row?.gradingPending);
+    if (scored > 0 && average != null && Number.isFinite(Number(average))) {
+      const base = formatScore(average);
+      return pending > 0 ? `${base} (${fmtNumber(pending)} chờ)` : base;
+    }
+    if (pending > 0 || row?.gradingPending) return 'Chờ chấm';
+    return '—';
+  }
 
   const activeHost = h('div', { class: 'screen-overview__active-host' });
   const readinessHost = h('div', { class: 'screen-overview__ready-host' });
@@ -548,7 +570,8 @@ export function mount(root, ctx) {
       {
         label: 'Điểm',
         align: 'right',
-        render: (row) => row.score ?? row.point ?? '—',
+        render: (row) =>
+          row.score != null ? formatScore(row.score) : row.gradingPending ? 'Chờ chấm' : '—',
       },
       {
         label: 'Ghi chú',
@@ -619,7 +642,7 @@ export function mount(root, ctx) {
       {
         label: 'Điểm',
         align: 'right',
-        render: (row) => (row.gradingPending ? 'Chờ chấm' : '—'),
+        render: (row) => logScoreLabel(row),
       },
     ];
 
@@ -737,19 +760,29 @@ export function mount(root, ctx) {
     renderActive();
   }
 
-  async function loadLogs() {
-    logsError = null;
-    renderRecent();
+  async function loadLogs(options = {}) {
+    const silent = options.silent === true && logsData !== null;
+    if (!silent) {
+      logsError = null;
+      renderRecent();
+    }
     try {
       const result = await api.apiGet('/api/logs');
       logsData = Array.isArray(result?.logs) ? result.logs : [];
+      logsError = null;
     } catch (error) {
+      if (silent) return;
       logsData = null;
       logsError = error;
     }
     if (!alive) return;
     renderRecent();
     renderResume();
+  }
+
+  function hasPendingScores() {
+    return Array.isArray(logsData)
+      && logsData.some((row) => num(row?.pendingScores) > 0 || num(row?.gradingPending) > 0);
   }
 
   renderReadiness();
@@ -761,10 +794,27 @@ export function mount(root, ctx) {
 
   let unsubscribe = () => {};
   if (feed && typeof feed.subscribe === 'function') {
-    unsubscribe = feed.subscribe(() => {
-      if (alive) renderActive();
+    unsubscribe = feed.subscribe((feedState) => {
+      if (!alive) return;
+      renderActive();
+      const status = feedState?.status || 'idle';
+      const runId = feedState?.run?.id || null;
+      const runDone = status === 'done' && feedState?.run && feedState.run.status !== 'running';
+      const changed = status !== feedStatus || runId !== feedRunId;
+      feedStatus = status;
+      feedRunId = runId;
+      if (runDone && changed) {
+        loadLogs();
+        loadState();
+      }
     });
   }
+
+  refreshTimer = setInterval(() => {
+    if (!alive || !hasPendingScores()) return;
+    loadLogs({ silent: true });
+  }, 4000);
+  if (refreshTimer && typeof refreshTimer.unref === 'function') refreshTimer.unref();
 
   loadState();
   loadLogs();
@@ -773,6 +823,10 @@ export function mount(root, ctx) {
     unmount() {
       alive = false;
       unsubscribe();
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
     },
   };
 }

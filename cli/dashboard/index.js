@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { createRequestHandler } = require('./http');
-const { createRunManager, createVerifyManager } = require('./run-manager');
+const { createRunManager, createVerifyManager, createScoreManager } = require('./run-manager');
 
 const DEFAULT_PORT = 7333;
 
@@ -63,9 +63,14 @@ async function startDashboard(options = {}) {
     ? (path.isAbsolute(options.replay) ? options.replay : path.resolve(options.replay))
     : null;
 
-  const runManager = createRunManager({ root, replay });
+  const scoreManager = createScoreManager({ root });
+  const runManager = createRunManager({
+    root,
+    replay,
+    onRunFinished: run => scoreManager.scheduleForRun(run)
+  });
   const verifyManager = createVerifyManager({ root });
-  const server = http.createServer(createRequestHandler({ root, token, runManager, verifyManager }));
+  const server = http.createServer(createRequestHandler({ root, token, runManager, verifyManager, scoreManager }));
 
   await new Promise((resolve, reject) => {
     const onError = error => {
@@ -95,6 +100,11 @@ async function startDashboard(options = {}) {
     }
     try {
       verifyManager.shutdown();
+    } catch (_error) {
+      // ignore
+    }
+    try {
+      scoreManager.shutdown();
     } catch (_error) {
       // ignore
     }

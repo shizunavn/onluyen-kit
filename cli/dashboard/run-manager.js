@@ -7,6 +7,7 @@ const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const readers = require('./readers');
 const { redact } = require('./redact');
+const promptInput = require('../prompt-input');
 const { targetArgs } = require('../submission-targets');
 
 const MAX_LINES = 2000;
@@ -189,7 +190,7 @@ function buildReplayRun(replayPath) {
   };
 }
 
-function createRunManager({ root, replay } = {}) {
+function createRunManager({ root, replay, onRunFinished } = {}) {
   const runs = [];
   const byId = new Map();
   const tempFiles = new Set();
@@ -352,6 +353,14 @@ function createRunManager({ root, replay } = {}) {
       if (last.status === 'running') break;
       runs.pop();
       byId.delete(last.id);
+    }
+
+    if (typeof onRunFinished === 'function') {
+      try {
+        onRunFinished(snapshot);
+      } catch (_error) {
+        // auto-refresh is best-effort; a failed hook must never break run completion
+      }
     }
   }
 
@@ -568,24 +577,7 @@ function createRunManager({ root, replay } = {}) {
     if (run.status !== 'running' || !run._child || !run._child.stdin || run._child.stdin.destroyed) {
       return { found: true, notRunning: true };
     }
-    let payload;
-    if (options.skip) {
-      payload = 'SKIP\n';
-    } else {
-      let trimmed = String(text == null ? '' : text).trim();
-      const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-      if (fenced) trimmed = fenced[1].trim();
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object') {
-          payload = `${JSON.stringify(parsed)}\n`;
-        } else {
-          payload = `${trimmed}\nEND\n`;
-        }
-      } catch (_error) {
-        payload = `${trimmed}\nEND\n`;
-      }
-    }
+    const payload = `${promptInput.encode(options.skip ? { skip: true } : { text: text == null ? '' : text })}\n`;
     run._child.stdin.write(payload);
     run.waitingPrompt = null;
     run._pendingPrompt = null;
@@ -765,4 +757,186 @@ function createVerifyManager({ root } = {}) {
   return { start, snapshot, shutdown };
 }
 
-module.exports = { createRunManager, createVerifyManager, publicRun };
+function createScoreManager({ root, autoAttempts = 2, retryDelayMs = 8000 } = {}) {
+  let state = emptyState();
+  let child = null;
+  let timer = null;
+  let onExit = null;
+  let stopped = false;
+
+  function emptyState() {
+    return {
+      running: false,
+      startedAt: null,
+      finishedAt: null,
+      exitCode: null,
+      lines: [],
+      summary: null,
+      logNames: []
+    };
+  }
+
+  function snapshot() {
+    return {
+      running: state.running,
+      startedAt: state.startedAt,
+      finishedAt: state.finishedAt,
+      exitCode: state.exitCode,
+      lines: state.lines.slice(),
+      summary: state.summary,
+      logNames: state.logNames.slice()
+    };
+  }
+
+  function pushLine(stream, rawLine) {
+    const line = redact(rawLine);
+    if (!line) return;
+    state.lines.push({ ts: new Date().toISOString(), stream, line });
+    if (state.lines.length > 500) state.lines.splice(0, state.lines.length - 500);
+    if (line.includes('Kết quả cập nhật điểm:')) state.summary = line.trim();
+  }
+
+  function finish(code) {
+    if (!state.running) return;
+    state.running = false;
+    state.finishedAt = new Date().toISOString();
+    state.exitCode = typeof code === 'number' ? code : null;
+    child = null;
+    const callback = onExit;
+    onExit = null;
+    if (!stopped && typeof callback === 'function') {
+      try {
+        callback(state.exitCode);
+      } catch (_error) {
+        // ignore
+      }
+    }
+  }
+
+  function scriptAvailable() {
+    return fs.existsSync(path.join(root, 'cli', 'score-refresh.js'));
+  }
+
+  function start(options = {}) {
+    if (stopped) return { busy: false, refresh: snapshot() };
+    if (state.running) return { busy: true, refresh: snapshot() };
+    const logNames = Array.isArray(options.logNames)
+      ? options.logNames.map(name => String(name).trim()).filter(name => readers.LOG_NAME_RE.test(name))
+      : [];
+
+    state = emptyState();
+    state.running = true;
+    state.startedAt = new Date().toISOString();
+    state.logNames = logNames.slice();
+    onExit = typeof options.onExit === 'function' ? options.onExit : null;
+
+    if (!scriptAvailable()) {
+      state.running = false;
+      state.finishedAt = new Date().toISOString();
+      pushLine('err', 'LỖI: Không tìm thấy cli/score-refresh.js.');
+      const callback = onExit;
+      onExit = null;
+      if (callback) callback(null);
+      return { busy: false, refresh: snapshot() };
+    }
+
+    const args = [
+      'cli/score-refresh.js',
+      '--headless',
+      '--concurrency', '2',
+      ...(logNames.length ? ['--log', logNames.join(',')] : [])
+    ];
+
+    let spawned;
+    try {
+      spawned = spawn(process.execPath, args, {
+        cwd: root,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, NO_COLOR: '1' }
+      });
+    } catch (error) {
+      state.running = false;
+      state.finishedAt = new Date().toISOString();
+      pushLine('err', `LỖI: ${error.message}`);
+      const callback = onExit;
+      onExit = null;
+      if (callback) callback(null);
+      return { busy: false, refresh: snapshot() };
+    }
+
+    child = spawned;
+    for (const [stream, name] of [[spawned.stdout, 'out'], [spawned.stderr, 'err']]) {
+      if (!stream) continue;
+      const reader = readline.createInterface({ input: stream });
+      reader.on('line', line => pushLine(name, line));
+    }
+    spawned.on('error', error => {
+      pushLine('err', `LỖI: ${error.message}`);
+      finish(null);
+    });
+    spawned.on('exit', code => finish(code));
+    return { busy: false, refresh: snapshot() };
+  }
+
+  function pendingCount(logName) {
+    try {
+      const log = readers.readLog(root, logName);
+      if (!log || log.name !== logName) return 0;
+      return Number(log.counts?.pendingScores) || 0;
+    } catch (_error) {
+      return 0;
+    }
+  }
+
+  function scheduleAttempt(logName, attempt) {
+    if (stopped) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped || state.running || pendingCount(logName) <= 0) return;
+      const result = start({
+        logNames: [logName],
+        onExit: () => {
+          if (attempt < autoAttempts && pendingCount(logName) > 0) {
+            scheduleAttempt(logName, attempt + 1);
+          }
+        }
+      });
+      if (result.busy) scheduleAttempt(logName, attempt);
+    }, Math.max(1000, retryDelayMs));
+    if (timer.unref) timer.unref();
+  }
+
+  function scheduleForRun(run) {
+    const logName = run && typeof run.logName === 'string' ? run.logName : '';
+    if (!logName || !readers.LOG_NAME_RE.test(logName)) return;
+    if (!scriptAvailable() || pendingCount(logName) <= 0) return;
+    scheduleAttempt(logName, 1);
+  }
+
+  function shutdown() {
+    stopped = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (child) {
+      try {
+        child.kill('SIGINT');
+      } catch (_error) {
+        // ignore
+      }
+      const dying = child;
+      const killTimer = setTimeout(() => killTree(dying), 1000);
+      if (killTimer.unref) killTimer.unref();
+    }
+  }
+
+  return { start, snapshot, scheduleForRun, shutdown };
+}
+
+module.exports = { createRunManager, createVerifyManager, createScoreManager, publicRun };

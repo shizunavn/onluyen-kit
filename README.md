@@ -141,6 +141,12 @@ Menu CLI và mục **Thiết lập** trên dashboard lưu mặc định vào `su
 
 Với đề chỉ có câu trắc nghiệm một đáp án, runner ước tính chia đều. Với đề có câu Đúng/Sai 4 ý, runner dùng điểm tối đa từng câu từ API và thang 0%, 10%, 25%, 50%, 100% theo số ý đúng như trong [bài mẫu Onluyen](https://flexilearn.onluyen.vn/scorm/scormfiles/6e7437e665255ac5d823ac6a/index.html). Đề thiếu trọng số hoặc có dạng câu chưa hỗ trợ được bỏ qua khi bật mục tiêu điểm và nộp thật. Dry-run vẫn điền bộ đáp án gốc và hiển thị điểm dự kiến.
 
+Sau khi nộp, runner chờ tối đa 10 giây để đọc điểm thật từ API History của Onluyen. Dashboard tự làm mới khi lượt chạy xong và cột **Điểm** hiển thị điểm trung bình thực tế (bài chấm muộn vẫn hiện `Chờ chấm`). Nếu Onluyen chấm chậm hơn, dashboard tự chạy `cli/score-refresh.js` vài lần; có thể bấm **Cập nhật điểm** ở màn Kết quả hoặc chạy tay:
+
+```sh
+node cli/score-refresh.js [--log <tên file>] [--headless|--headed]
+```
+
 Mẫu `config.json` tối thiểu cho Gemini CLI:
 
 ```json

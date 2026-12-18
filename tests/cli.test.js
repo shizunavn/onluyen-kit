@@ -8,6 +8,9 @@ const path = require('node:path');
 const puppeteer = require('puppeteer');
 const accountVault = require('../cli/account-vault');
 const cliMenu = require('../cli/menu');
+const scoreUtils = require('../cli/score-utils');
+const scoreRefresh = require('../cli/score-refresh');
+const promptInput = require('../cli/prompt-input');
 const submission = require('../cli/submission-targets');
 const {
   parseArgs,
@@ -41,7 +44,8 @@ const {
   isExportOnlyPrompt,
   copyTextToClipboard,
   exportPromptForExternalAI,
-  exportPromptImages
+  exportPromptImages,
+  markAccountCompleted
 } = require('../cli/bulk-runner');
 
 assert.equal(comparable(' Trao đổi. '), comparable('trao   đổi'));
@@ -182,6 +186,34 @@ assert.equal(validateAndEnrichAnswers([triangleEntry], triangleShuffled)[0].dap_
 const triangleBank = matchBankAnswers(triangleShuffled, JSON.parse(JSON.stringify(triangleEnriched)));
 assert.equal(triangleBank.missing.length, 0);
 assert.equal(triangleBank.matched[0].dap_an, 'A');
+
+const staleMcqQuestion = {
+  number: 2, sourceId: 'shuffle-mcq', answerType: 'MCQ', prompt: 'Chọn phát biểu đúng.',
+  choices: [
+    { label: 'A', idOption: 0, text: 'Sai một.' },
+    { label: 'B', idOption: 1, text: 'Đúng một.' }
+  ]
+};
+const staleMcqBank = matchBankAnswers([staleMcqQuestion], [{
+  cau: 2, id: 'shuffle-mcq', loai: 'MCQ', dap_an: 'A', id_dap_an: 0,
+  noi_dung_dap_an: 'Đúng một.', snapshot_id: 'snapshot-cu'
+}]);
+assert.equal(staleMcqBank.missing.length, 0);
+assert.equal(staleMcqBank.matched[0].dap_an, 'B');
+assert.equal(staleMcqBank.matched[0].id_dap_an, 1);
+
+const staleTfBank = matchBankAnswers([{
+  number: 3, sourceId: 'shuffle-tf', answerType: 'TF', prompt: 'Hai nhận định',
+  choices: [
+    { label: 'a', idOption: 0, text: 'Nhận định thứ hai' },
+    { label: 'b', idOption: 1, text: 'Nhận định thứ nhất' }
+  ]
+}], [{
+  cau: 3, id: 'shuffle-tf', loai: 'TF', dap_an: { a: 'Đúng', b: 'Sai' },
+  noi_dung_cac_y: { a: 'Nhận định thứ nhất', b: 'Nhận định thứ hai' },
+  id_cac_y: { a: 0, b: 1 }, snapshot_id: 'snapshot-cu'
+}]);
+assert.deepEqual(staleTfBank.matched[0].dap_an, { a: 'Sai', b: 'Đúng' });
 
 const oldHistory = [{
   cau: 1,
@@ -954,6 +986,104 @@ assert.throws(
     } finally {
       fs.rmSync(tmpMenuCfgDir, { recursive: true, force: true });
     }
+
+    const scoreTestId = 'a'.repeat(24);
+    const otherTestId = 'b'.repeat(24);
+    const scoreUrl = `https://app.onluyen.vn/school/test/${scoreTestId}`;
+    const otherUrl = `https://app.onluyen.vn/school/test/${otherTestId}`;
+    const scoreSummary = scoreUtils.summarizeScores([
+      { accountAlias: 'acc1', url: scoreUrl, score: 9, submitted: true },
+      { accountAlias: 'acc2', url: scoreUrl, score: null, submitted: true, gradingPending: true },
+      { accountAlias: 'acc3', url: otherUrl, score: null, skipped: true, ok: true, reason: 'account-cache' },
+      { accountAlias: 'acc4', url: otherUrl, score: null, ok: false }
+    ]);
+    assert.deepEqual(scoreSummary, { scored: 1, averageScore: 9, pendingScores: 2, gradingPending: 1 });
+    assert.equal(scoreUtils.isPendingScoreRow({ accountAlias: 'acc1', url: scoreUrl, score: null, ok: false }), false);
+
+    const tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onluyen-score-cache-'));
+    try {
+      const cacheFile = path.join(tmpCacheDir, 'account.json');
+      const accountCache = { file: cacheFile, data: { tests: {} } };
+      markAccountCompleted(accountCache, scoreTestId, { score: 8, url: scoreUrl });
+      markAccountCompleted(accountCache, scoreTestId, { score: null, url: scoreUrl });
+      assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).tests[scoreTestId].score, 8,
+        'a pending refresh must not wipe an already known score');
+    } finally {
+      fs.rmSync(tmpCacheDir, { recursive: true, force: true });
+    }
+
+    const tmpScoreDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onluyen-score-refresh-'));
+    try {
+      fs.mkdirSync(path.join(tmpScoreDir, 'logs'), { recursive: true });
+      fs.mkdirSync(path.join(tmpScoreDir, 'cache', 'accounts'), { recursive: true });
+      const logName = 'bulk-2026-01-02T03-04-05-000Z.json';
+      fs.writeFileSync(path.join(tmpScoreDir, 'logs', logName), JSON.stringify({
+        createdAt: '2026-01-02T03:04:05.000Z',
+        results: [
+          { accountAlias: 'acc1', url: scoreUrl, testId: scoreTestId, ok: true, submitted: true, score: null, gradingPending: true },
+          { accountAlias: 'acc2', url: otherUrl, testId: otherTestId, ok: true, skipped: true, reason: 'account-cache', score: null },
+          { accountAlias: 'acc1', url: otherUrl, testId: otherTestId, ok: true, submitted: true, score: 7, gradingPending: false }
+        ]
+      }));
+      const targets = scoreRefresh.collectPendingTargets(tmpScoreDir, { logNames: [logName] });
+      assert.equal(targets.entries.length, 2);
+
+      const accountsByAlias = new Map([
+        ['acc1', { username: 'user-one' }],
+        ['acc2', { username: 'user-two' }]
+      ]);
+      for (const [alias, username] of [['acc1', 'user-one'], ['acc2', 'user-two']]) {
+        const key = scoreUtils.accountCacheKey(username);
+        fs.writeFileSync(path.join(tmpScoreDir, 'cache', 'accounts', `${key}.json`), JSON.stringify({
+          schemaVersion: 1,
+          accountKey: key,
+          tests: {
+            [alias === 'acc1' ? scoreTestId : otherTestId]: { completed: true, score: null, url: alias === 'acc1' ? scoreUrl : otherUrl }
+          }
+        }));
+      }
+      const resolved = new Map([
+        [scoreRefresh.scoreKey('acc1', scoreTestId), 9.38],
+        [scoreRefresh.scoreKey('acc2', otherTestId), 8]
+      ]);
+      const applied = scoreRefresh.applyScoreUpdates(tmpScoreDir, targets.entries, resolved, accountsByAlias);
+      assert.equal(applied.updatedRows, 2);
+      assert.equal(applied.updatedCaches, 2);
+      const updatedLog = JSON.parse(fs.readFileSync(path.join(tmpScoreDir, 'logs', logName), 'utf8'));
+      assert.equal(updatedLog.results[0].score, 9.38);
+      assert.equal(updatedLog.results[0].gradingPending, false);
+      assert.equal(updatedLog.results[1].score, 8);
+      assert.equal(updatedLog.results[2].score, 7, 'a known score is never overwritten');
+      const cacheOne = JSON.parse(fs.readFileSync(path.join(tmpScoreDir, 'cache', 'accounts', `${scoreUtils.accountCacheKey('user-one')}.json`), 'utf8'));
+      assert.equal(cacheOne.tests[scoreTestId].score, 9.38);
+    } finally {
+      fs.rmSync(tmpScoreDir, { recursive: true, force: true });
+    }
+
+    const apiPage = {
+      url: () => `https://app.onluyen.vn/school/test/history/${scoreTestId}`,
+      evaluate: async (_fn, arg) => (arg && arg.apiBase ? { score: 9.38, gradingPending: false } : { score: null, gradingPending: true })
+    };
+    const framedText = '{"answers":[{"cau":1,"dap_an":"Đúng"}]}';
+    assert.equal(promptInput.decode(promptInput.encode({ text: framedText })).text, framedText);
+    assert.deepEqual(promptInput.decode(promptInput.encode({ skip: true })), { skip: true, text: '' });
+    assert.equal(promptInput.decode('plain input'), null);
+    assert.throws(() => promptInput.decode(`${promptInput.PREFIX}not-base64-json`), /không hợp lệ/);
+    assert.deepEqual(
+      await readPostSubmitResult(apiPage, { apiWaitMs: 500, apiIntervalMs: 50, allowReload: false }),
+      { score: 9.38, gradingPending: false },
+      'post-submit should use the History API score before falling back to the DOM'
+    );
+    const pendingApiPage = {
+      url: () => `https://app.onluyen.vn/school/test/history/${scoreTestId}`,
+      evaluate: async () => ({ score: null, gradingPending: true })
+    };
+    const pendingApiStartedAt = Date.now();
+    assert.deepEqual(
+      await readPostSubmitResult(pendingApiPage, { apiWaitMs: 120, apiIntervalMs: 30, allowReload: false }),
+      { score: null, gradingPending: true }
+    );
+    assert.ok(Date.now() - pendingApiStartedAt < 2000, 'API pending polling must stay bounded');
   } finally {
     fs.rmSync(tmpVaultDir, { recursive: true, force: true });
   }

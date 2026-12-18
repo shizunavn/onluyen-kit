@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const accountVault = require('../account-vault');
+const scoreUtils = require('../score-utils');
 const { redact } = require('./redact');
 
 const LOG_NAME_RE = /^bulk-[\dTZ.\-]+\.json$/;
@@ -692,13 +693,17 @@ function summarizeResults(results) {
     if (result.submitted === true) submitted++;
     if (result.gradingPending === true) gradingPending++;
   }
+  const scoreSummary = scoreUtils.summarizeScores(results);
   return {
     total: results.length,
     ok,
     failed: Math.max(0, results.length - ok - skipped),
     submitted,
     skipped,
-    gradingPending
+    gradingPending,
+    scored: scoreSummary.scored,
+    averageScore: scoreSummary.averageScore,
+    pendingScores: scoreSummary.pendingScores
   };
 }
 

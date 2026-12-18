@@ -160,7 +160,7 @@ function normalizeMode(value) {
   return mode;
 }
 
-function createRequestHandler({ root, token, runManager, verifyManager }) {
+function createRequestHandler({ root, token, runManager, verifyManager, scoreManager }) {
   async function handleRequest(req, res) {
     const method = req.method || 'GET';
     let url;
@@ -280,6 +280,22 @@ function createRequestHandler({ root, token, runManager, verifyManager }) {
         return;
       }
       sendJson(res, 202, { ok: true, verification: result.verification });
+      return;
+    }
+
+    if (pathname === '/api/scores/refresh' && method === 'GET') {
+      sendJson(res, 200, { ok: true, refresh: scoreManager.snapshot() });
+      return;
+    }
+    if (pathname === '/api/scores/refresh' && method === 'POST') {
+      const body = requireObject(await readJsonBody(req));
+      const logNames = body.logs === undefined ? [] : requireStringArray(body.logs, 'logs');
+      const result = scoreManager.start({ logNames });
+      if (result.busy) {
+        apiError(res, 409, 'RUN_ACTIVE', 'Đang có lượt cập nhật điểm khác.');
+        return;
+      }
+      sendJson(res, 202, { ok: true, refresh: result.refresh });
       return;
     }
 

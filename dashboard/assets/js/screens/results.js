@@ -42,6 +42,35 @@ export function mount(root, ctx) {
   const filters = { q: '', status: 'all', from: '', to: '' };
   let allLogs = [];
   let unmounted = false;
+  let loading = false;
+  let refreshTimer = null;
+  let feedStatus = 'idle';
+  let feedRunId = null;
+
+  function formatScore(value) {
+    if (value == null || value === '') return '—';
+    const score = Number(value);
+    if (!Number.isFinite(score)) return '—';
+    return fmtNumber(score, Number.isInteger(score) ? 0 : 2);
+  }
+
+  function logScoreLabel(row) {
+    const scored = Number(row?.scored) || 0;
+    const average = row?.averageScore;
+    const pending =
+      row?.pendingScores != null ? Number(row.pendingScores) || 0 : Number(row?.gradingPending) || 0;
+    if (scored > 0 && average != null && Number.isFinite(Number(average))) {
+      const base = formatScore(average);
+      return pending > 0 ? `${base} (${fmtNumber(pending)} chờ)` : base;
+    }
+    if (pending > 0 || row?.gradingPending) return 'Chờ chấm';
+    return '—';
+  }
+
+  function hasPendingScores() {
+    return Array.isArray(allLogs)
+      && allLogs.some((row) => Number(row?.pendingScores) > 0 || Number(row?.gradingPending) > 0);
+  }
 
   const search = h('input', {
     type: 'search',
@@ -95,6 +124,12 @@ export function mount(root, ctx) {
         label: 'Chờ chấm',
         align: 'right',
         render: (row) => fmtNumber(row.gradingPending),
+      },
+      {
+        key: 'averageScore',
+        label: 'Điểm',
+        align: 'right',
+        render: (row) => logScoreLabel(row),
       },
     ],
     rows: [],
@@ -171,6 +206,15 @@ export function mount(root, ctx) {
         {
           type: 'button',
           class: 'olk-btn olk-btn--ghost',
+          'on:click': () => refreshScores(),
+        },
+        'Cập nhật điểm',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'olk-btn olk-btn--ghost',
           'on:click': () => load(),
         },
         'Tải lại',
@@ -198,25 +242,55 @@ export function mount(root, ctx) {
     render();
   });
 
+  let unsubscribeFeed = () => {};
+  if (ctx.feed && typeof ctx.feed.subscribe === 'function') {
+    unsubscribeFeed = ctx.feed.subscribe((feedState) => {
+      if (unmounted) return;
+      const status = feedState?.status || 'idle';
+      const runId = feedState?.run?.id || null;
+      const runDone = status === 'done' && feedState?.run && feedState.run.status !== 'running';
+      const changed = status !== feedStatus || runId !== feedRunId;
+      feedStatus = status;
+      feedRunId = runId;
+      if (runDone && changed) load({ silent: allLogs.length > 0 });
+    });
+  }
+
+  refreshTimer = setInterval(() => {
+    if (unmounted || !hasPendingScores()) return;
+    load({ silent: true });
+  }, 4000);
+  if (refreshTimer && typeof refreshTimer.unref === 'function') refreshTimer.unref();
+
   load();
 
   return { unmount };
 
   function unmount() {
     unmounted = true;
+    unsubscribeFeed();
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
   }
 
-  async function load() {
-    note.textContent = 'Đang tải lịch sử chạy…';
-    tableHost.replaceChildren(skeletonRows(6));
-    summaryHost.replaceChildren();
+  async function load(options = {}) {
+    if (loading) return;
+    const silent = options.silent === true && allLogs.length > 0;
+    loading = true;
+    if (!silent) {
+      note.textContent = 'Đang tải lịch sử chạy…';
+      tableHost.replaceChildren(skeletonRows(6));
+      summaryHost.replaceChildren();
+    }
     try {
       const data = await api.apiGet('/api/logs');
       if (unmounted) return;
       allLogs = Array.isArray(data.logs) ? data.logs : [];
       render();
     } catch (error) {
-      if (unmounted) return;
+      if (unmounted || silent) return;
       note.textContent = '';
       tableHost.replaceChildren(
         h(
@@ -231,6 +305,18 @@ export function mount(root, ctx) {
           ),
         ),
       );
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function refreshScores() {
+    try {
+      await api.apiPost('/api/scores/refresh', {});
+      ctx.toast('Đang cập nhật điểm từ Onluyen…', 'info');
+      load({ silent: true });
+    } catch (error) {
+      ctx.toast(error?.message || 'Không thể cập nhật điểm.', 'danger');
     }
   }
 
@@ -245,7 +331,7 @@ export function mount(root, ctx) {
       if (filters.status === 'clean' && Number(row.failed) > 0) return false;
       if (filters.status === 'failed' && !(Number(row.failed) > 0)) return false;
       if (filters.status === 'submitted' && !(Number(row.submitted) > 0)) return false;
-      if (filters.status === 'grading' && !(Number(row.gradingPending) > 0)) return false;
+      if (filters.status === 'grading' && !(Number(row.gradingPending) > 0 || Number(row.pendingScores) > 0)) return false;
       const time = new Date(row.createdAt).getTime();
       if (Number.isFinite(time)) {
         if (fromTime !== null && time < fromTime) return false;
@@ -371,7 +457,184 @@ export function mount(root, ctx) {
   async function openRun(row) {
     const bodyHost = h('div', { class: 'screen-results__drawer-body' }, skeletonRows(5));
     const drawer = openDrawer({ title: row.name, body: bodyHost });
-    let detail;
+    let detail = null;
+    let pollTimer = null;
+    let pollBusy = false;
+
+    function stopPolling() {
+      if (!pollTimer) return;
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    function detailHasPending(data) {
+      const rows = Array.isArray(data?.rows) ? data.rows : [];
+      return rows.some(
+        (item) =>
+          item &&
+          (item.gradingPending === true ||
+            (item.score == null && item.submitted === true) ||
+            (item.score == null && item.reason === 'account-cache')),
+      );
+    }
+
+    function drawDetail() {
+      if (!detail || !drawer.el.isConnected || unmounted) {
+        stopPolling();
+        return;
+      }
+      const items = Array.isArray(detail.rows) ? detail.rows : [];
+      const sum = totals(items.map(toSummaryRow));
+      const detailTable = createTable({
+        columns: DETAIL_COLUMNS.map((col) => {
+          if (col.key === 'state') {
+            return {
+              key: 'state',
+              label: col.label,
+              render: (item) => {
+                const chip = rowState(item);
+                return h(
+                  'span',
+                  { class: `olk-badge olk-badge--${chip.kind}` },
+                  chip.label,
+                  item.reason ? h('span', { class: 'olk-sr-only', text: `: ${item.reason}` }) : null,
+                );
+              },
+            };
+          }
+          if (col.key === 'accountAlias') {
+            return {
+              key: col.key,
+              label: col.label,
+              render: (item) =>
+                h('span', { title: String(item.accountAlias || ''), text: truncate(item.accountAlias || '—', 24) }),
+            };
+          }
+          if (col.key === 'testId') {
+            return {
+              key: col.key,
+              label: col.label,
+              render: (item) => h('span', { class: 'olk-mono', title: String(item.url || ''), text: item.testId || '—' }),
+            };
+          }
+          if (col.key === 'submitted') {
+            return {
+              key: col.key,
+              label: col.label,
+              render: (item) => (item.submitted ? 'Có' : '—'),
+            };
+          }
+          if (col.key === 'score') {
+            return {
+              key: col.key,
+              label: col.label,
+              align: 'right',
+              render: (item) =>
+                item.score != null ? formatScore(item.score) : item.gradingPending ? 'Chờ chấm' : '—',
+            };
+          }
+          if (['estimatedScore', 'plannedSeconds', 'elapsedSeconds'].includes(col.key)) {
+            return {
+              key: col.key,
+              label: col.label,
+              align: 'right',
+              render: (item) => {
+                const value = item[col.key];
+                return value == null ? '—' : fmtNumber(value, Number.isInteger(value) ? 0 : 2);
+              },
+            };
+          }
+          if (col.key === 'reason') {
+            return {
+              key: col.key,
+              label: col.label,
+              render: (item) =>
+                item.reason
+                  ? h('span', { class: 'olk-muted', title: String(item.reason), text: truncate(item.reason, 42) })
+                  : '—',
+            };
+          }
+          return col;
+        }),
+        rows: items,
+        rowKey: (item, index) => `${item.testId || 'x'}-${index}`,
+        caption: `Chi tiết ${row.name}`,
+        empty: 'Tệp log không có dòng kết quả nào.',
+      });
+
+      bodyHost.replaceChildren(
+        h(
+          'div',
+          { class: 'olk-kpis screen-results__drawer-kpis' },
+          createBulletBar({ label: 'Thành công', value: sum.ok, max: sum.total, targetText: `${sum.total} bài` }).el,
+          createBulletBar({ label: 'Lỗi', value: sum.failed, max: sum.total, targetText: `${sum.failed} bài` }).el,
+          createBulletBar({ label: 'Bỏ qua', value: sum.skipped, max: sum.total, targetText: `${sum.skipped} bài` }).el,
+        ),
+        h(
+          'div',
+          { class: 'screen-results__drawer-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'olk-btn',
+              'on:click': () => {
+                downloadCsv(`onluyen-${row.name.replace(/\.json$/, '')}.csv`, DETAIL_COLUMNS, items);
+                ctx.toast('Đã xuất chi tiết ra CSV.', 'ok');
+              },
+            },
+            'Xuất CSV',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'olk-btn olk-btn--ghost',
+              'on:click': () => {
+                downloadJson(`${row.name}`, detail);
+                ctx.toast('Đã xuất JSON.', 'ok');
+              },
+            },
+            'Xuất JSON',
+          ),
+        ),
+        detailTable.el,
+      );
+      if (!detailHasPending(detail)) stopPolling();
+    }
+
+    function startPolling() {
+      if (pollTimer || !detailHasPending(detail)) return;
+      pollTimer = setInterval(async () => {
+        if (unmounted || !drawer.el.isConnected) {
+          stopPolling();
+          return;
+        }
+        if (!detailHasPending(detail)) {
+          stopPolling();
+          return;
+        }
+        if (pollBusy) return;
+        pollBusy = true;
+        try {
+          const next = await api.apiGet(`/api/logs/${encodeURIComponent(row.name)}`);
+          if (unmounted || !drawer.el.isConnected) {
+            stopPolling();
+            return;
+          }
+          if (JSON.stringify(next) !== JSON.stringify(detail)) {
+            detail = next;
+            drawDetail();
+          }
+        } catch (_error) {
+          // keep polling; a transient read error should not close the drawer
+        } finally {
+          pollBusy = false;
+        }
+      }, 4000);
+      if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
+    }
+
     try {
       detail = await api.apiGet(`/api/logs/${encodeURIComponent(row.name)}`);
     } catch (error) {
@@ -390,116 +653,10 @@ export function mount(root, ctx) {
       );
       return;
     }
-    if (!drawer.el.isConnected) return;
+    if (!drawer.el.isConnected || unmounted) return;
 
-    const items = Array.isArray(detail.rows) ? detail.rows : [];
-    const sum = totals(items.map(toSummaryRow));
-    const detailTable = createTable({
-      columns: DETAIL_COLUMNS.map((col) => {
-        if (col.key === 'state') {
-          return {
-            key: 'state',
-            label: col.label,
-            render: (item) => {
-              const chip = rowState(item);
-              return h(
-                'span',
-                { class: `olk-badge olk-badge--${chip.kind}` },
-                chip.label,
-                item.reason ? h('span', { class: 'olk-sr-only', text: `: ${item.reason}` }) : null,
-              );
-            },
-          };
-        }
-        if (col.key === 'accountAlias') {
-          return {
-            key: col.key,
-            label: col.label,
-            render: (item) =>
-              h('span', { title: String(item.accountAlias || ''), text: truncate(item.accountAlias || '—', 24) }),
-          };
-        }
-        if (col.key === 'testId') {
-          return {
-            key: col.key,
-            label: col.label,
-            render: (item) => h('span', { class: 'olk-mono', title: String(item.url || ''), text: item.testId || '—' }),
-          };
-        }
-        if (col.key === 'submitted') {
-          return {
-            key: col.key,
-            label: col.label,
-            render: (item) => (item.submitted ? 'Có' : '—'),
-          };
-        }
-        if (['score', 'estimatedScore', 'plannedSeconds', 'elapsedSeconds'].includes(col.key)) {
-          return {
-            key: col.key,
-            label: col.label,
-            align: 'right',
-            render: (item) => {
-              const value = item[col.key];
-              return value == null ? '—' : fmtNumber(value, Number.isInteger(value) ? 0 : 2);
-            },
-          };
-        }
-        if (col.key === 'reason') {
-          return {
-            key: col.key,
-            label: col.label,
-            render: (item) =>
-              item.reason
-                ? h('span', { class: 'olk-muted', title: String(item.reason), text: truncate(item.reason, 42) })
-                : '—',
-          };
-        }
-        return col;
-      }),
-      rows: items,
-      rowKey: (item, index) => `${item.testId || 'x'}-${index}`,
-      caption: `Chi tiết ${row.name}`,
-      empty: 'Tệp log không có dòng kết quả nào.',
-    });
-
-    bodyHost.replaceChildren(
-      h(
-        'div',
-        { class: 'olk-kpis screen-results__drawer-kpis' },
-        createBulletBar({ label: 'Thành công', value: sum.ok, max: sum.total, targetText: `${sum.total} bài` }).el,
-        createBulletBar({ label: 'Lỗi', value: sum.failed, max: sum.total, targetText: `${sum.failed} bài` }).el,
-        createBulletBar({ label: 'Bỏ qua', value: sum.skipped, max: sum.total, targetText: `${sum.skipped} bài` }).el,
-      ),
-      h(
-        'div',
-        { class: 'screen-results__drawer-actions' },
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'olk-btn',
-            'on:click': () => {
-              downloadCsv(`onluyen-${row.name.replace(/\.json$/, '')}.csv`, DETAIL_COLUMNS, items);
-              ctx.toast('Đã xuất chi tiết ra CSV.', 'ok');
-            },
-          },
-          'Xuất CSV',
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'olk-btn olk-btn--ghost',
-            'on:click': () => {
-              downloadJson(`${row.name}`, detail);
-              ctx.toast('Đã xuất JSON.', 'ok');
-            },
-          },
-          'Xuất JSON',
-        ),
-      ),
-      detailTable.el,
-    );
+    drawDetail();
+    startPolling();
   }
 
   function toSummaryRow(item) {

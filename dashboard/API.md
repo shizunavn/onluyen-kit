@@ -82,9 +82,15 @@ run = {
 - `POST /api/cache/clear` `{confirm:"XOA"}` → `{ ok, removed:{tests,prompts,temp,reports} }`; deletes only
   `cache/tests/*.json`, `cache/prompts/*`, `cache/dashboard/*` and `cache/onluyen-match-report.json`
   (never credentials, logs or config). Missing `confirm` → `400`.
-- `GET /api/logs` → `{ ok, logs:[{name,createdAt,total,ok,failed,submitted,skipped,gradingPending}] }`  (only `^bulk-[\dTZ.\-]+\.json$`, newest first).
+- `GET /api/logs` → `{ ok, logs:[{name,createdAt,total,ok,failed,submitted,skipped,gradingPending,scored,averageScore,pendingScores}] }`  (only `^bulk-[\dTZ.\-]+\.json$`, newest first).
+  `averageScore` is the mean of rows that already have a real score; `pendingScores` counts submitted or account-cache rows still missing one.
 - `GET /api/logs/:name` → `{ ok, name, rows:[{accountAlias,url,testId,ok,skipped,reason,questions,score,submitted,gradingPending,model}] }`.
   Rows with a submission plan may include `estimatedScore`, `plannedSeconds` and `elapsedSeconds`.
+- `GET /api/scores/refresh` → `{ ok, refresh:{running,startedAt,finishedAt,exitCode,lines,summary,logNames} }`
+  (lines capped 500, redacted; `summary` is the last `Kết quả cập nhật điểm:` line or null).
+- `POST /api/scores/refresh` `{logs?:[name]}` → `202 { ok, refresh }`; `409 RUN_ACTIVE` while one runs.
+  Spawns `node cli/score-refresh.js --headless --concurrency 2 [--log a,b]`. After a run with pending
+  scores finishes, the dashboard schedules the same refresher automatically (best effort, two attempts).
 - `GET /api/runs` → `{ ok, runs:[run], active:run|null }`.
 - `POST /api/runs` `{ accounts?:[alias], links?:[url], mode?, dryRun?=true, submit?=false, confirm?, concurrency?, prescan?, headless?, submissionTargets? }`
   → `202 { ok, run }`. `submit:true` requires `confirm === "NOP"` else `400`. `409 RUN_ACTIVE` when one runs.

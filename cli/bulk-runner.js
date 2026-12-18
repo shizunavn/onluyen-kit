@@ -13,7 +13,9 @@ const contentExtract = require('../core/content-extract');
 const promptBuilder = require('../core/prompt-builder');
 const geminiClient = require('../core/gemini-client');
 const accountVault = require('./account-vault');
+const promptInput = require('./prompt-input');
 const targets = require('./submission-targets');
+const scoreUtils = require('./score-utils');
 const promptSnapshots = new WeakMap();
 
 const ROOT = path.resolve(__dirname, '..');
@@ -405,7 +407,7 @@ function mergeAnswerLists(baseAnswers = [], incomingAnswers = []) {
 }
 
 function accountCacheKey(username) {
-  return crypto.createHash('sha256').update(String(username || '').trim().toLocaleLowerCase('vi')).digest('hex');
+  return scoreUtils.accountCacheKey(username);
 }
 
 function loadAccountCache(username) {
@@ -420,13 +422,84 @@ function loadAccountCache(username) {
 function markAccountCompleted(accountCache, testId, details) {
   if (!testId) return;
   accountCache.data.tests ||= {};
+  const previous = accountCache.data.tests[testId];
+  const score = details.score != null
+    ? details.score
+    : (previous && previous.score != null ? previous.score : null);
   accountCache.data.tests[testId] = {
     completed: true,
-    score: details.score ?? null,
-    url: details.url,
-    completedAt: new Date().toISOString()
+    score,
+    url: details.url ?? previous?.url ?? null,
+    completedAt: details.completedAt || previous?.completedAt || new Date().toISOString()
   };
   writeJsonFile(accountCache.file, accountCache.data);
+}
+
+const ONLUYEN_API_BASE = 'https://api-elb.onluyen.vn/api';
+
+async function fetchTestScoreFromPage(page, testId) {
+  if (!testId) return null;
+  try {
+    const currentUrl = page.url();
+    if (!/^https:\/\/app\.onluyen\.vn(?:\/|$)/i.test(String(currentUrl || ''))) return null;
+  } catch (_error) {
+    return null;
+  }
+  try {
+    return await page.evaluate(async ({ testId: id, apiBase }) => {
+      const token = localStorage.getItem('token');
+      if (!token) return null;
+      const headers = { Authorization: `Bearer ${token}` };
+      try {
+        const segment = String(token).split('.')[1];
+        if (segment) {
+          const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+          const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+          const binary = atob(padded);
+          const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+          const claims = JSON.parse(new TextDecoder().decode(bytes));
+          headers['user-id'] = String(claims.userId ?? '');
+          headers['user-name'] = String(claims.userName ?? '');
+          headers['school-id'] = String(claims.CreateBySchool ?? '');
+          headers['code-app'] = 'SCHOOL';
+          headers['school-year'] = String(claims.SchoolYear ?? '');
+          headers['open-app'] = 'web_school';
+        }
+      } catch (_decodeError) {}
+      let response;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      try {
+        response = await fetch(`${apiBase}/school-online/assignment/detail/${encodeURIComponent(id)}`, {
+          method: 'GET',
+          headers,
+          credentials: 'omit',
+          signal: controller.signal
+        });
+      } catch (_fetchError) {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!response.ok) return null;
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (_parseError) {
+        return null;
+      }
+      const data = payload && payload.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { score: null, gradingPending: true };
+      }
+      const raw = data.totalScore;
+      const score = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+      if (Number.isFinite(score)) return { score, gradingPending: false };
+      return { score: null, gradingPending: true };
+    }, { testId, apiBase: ONLUYEN_API_BASE });
+  } catch (_error) {
+    return null;
+  }
 }
 
 function answerFilesFromArgs(args) {
@@ -567,6 +640,26 @@ function resolvedAnswerSignature(question, mapping) {
   ]);
 }
 
+function bankEntryWithoutChoiceIdentity(entry) {
+  const hasAnswerContent = Boolean(answerText(entry)
+    || entry.anh_dap_an || entry.answer_images
+    || entry.noi_dung_cac_y || entry.statement_texts || entry.choiceTexts
+    || (entry.math_content?.statements && Object.values(entry.math_content.statements).some(math.hasSourceContent)));
+  if (!entry || typeof entry !== 'object' || !hasAnswerContent) return entry;
+  const copy = { ...entry };
+  for (const key of ['id_dap_an', 'answer_id', 'answerId', 'id_cac_y', 'snapshot_id']) delete copy[key];
+  return copy;
+}
+
+function validateBankCandidate(question, entry) {
+  const original = math.validateExam([question], [entry]);
+  if (original.ok && original.mappings.length === 1) return { entry, validation: original };
+  const remappedEntry = bankEntryWithoutChoiceIdentity(entry);
+  if (remappedEntry === entry) return { entry, validation: original };
+  const remapped = math.validateExam([question], [remappedEntry]);
+  return { entry: remappedEntry, validation: remapped };
+}
+
 function matchBankAnswers(questions, bankEntries) {
   const byId = new Map();
   const entryQuestionSource = e => (math.hasSourceContent(e?.math_content?.question) ? e.math_content.question : null) || questionText(e);
@@ -598,10 +691,7 @@ function matchBankAnswers(questions, bankEntries) {
     const idMatches = question.sourceId ? byId.get(question.sourceId) || [] : [];
     let chosenIdEntry = idMatches[0] || null;
     if (idMatches.length > 1) {
-      const evaluated = idMatches.map(candidate => ({
-        entry: candidate,
-        validation: math.validateExam([question], [candidate])
-      }));
+      const evaluated = idMatches.map(candidate => validateBankCandidate(question, candidate));
       const valid = evaluated.filter(item => item.validation.ok && item.validation.mappings.length === 1);
       const signatures = new Set(valid.map(item => resolvedAnswerSignature(question, item.validation.mappings[0])));
       if (valid.length === idMatches.length && signatures.size === 1) {
@@ -616,7 +706,8 @@ function matchBankAnswers(questions, bankEntries) {
       missing.push(question);
       continue;
     }
-    matched.push(...validateAndEnrichAnswers([entry], [question]));
+    const candidate = validateBankCandidate(question, entry);
+    matched.push(...validateAndEnrichAnswers([candidate.entry], [question]));
   }
   return { matched, missing };
 }
@@ -739,7 +830,14 @@ async function askCredentials(useEnvironment = true) {
 function copyTextToClipboard(text) {
   const value = String(text || '');
   if (process.platform === 'win32') {
-    const psScript = "$ProgressPreference = 'SilentlyContinue'; Set-Clipboard -Value ([Console]::In.ReadToEnd())";
+    const psScript = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      "$encoding = New-Object System.Text.UTF8Encoding($false)",
+      "$reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $encoding)",
+      "$text = $reader.ReadToEnd()",
+      "$reader.Dispose()",
+      "Set-Clipboard -Value $text"
+    ].join('; ');
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -887,7 +985,7 @@ function askExternalAnswerPayload(testId, missingCount, promptInfo, options = {}
     const resolveJsonOrPath = rawInput => {
       const trimmed = rawInput.trim();
       if (!trimmed || /^skip$/i.test(trimmed)) return null;
-      if (lines.length === 1 && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('```')) {
+      if (!/[\r\n]/.test(trimmed) && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('```')) {
         const candidatePath = path.isAbsolute(trimmed) ? trimmed : path.resolve(process.cwd(), trimmed);
         const fallbackPath = path.resolve(ROOT, trimmed);
         const resolvedFile = fs.existsSync(candidatePath) ? candidatePath : (fs.existsSync(fallbackPath) ? fallbackPath : null);
@@ -909,6 +1007,25 @@ function askExternalAnswerPayload(testId, missingCount, promptInfo, options = {}
 
     rl.once('close', () => settleResolve(null));
     rl.on('line', line => {
+      let framed;
+      try {
+        framed = promptInput.decode(line);
+      } catch (error) {
+        settleReject(error);
+        return;
+      }
+      if (framed) {
+        if (framed.skip) {
+          settleResolve(null);
+          return;
+        }
+        try {
+          settleResolve(resolveJsonOrPath(framed.text));
+        } catch (error) {
+          settleReject(new Error(`JSON đáp án không hợp lệ: ${error.message}`));
+        }
+        return;
+      }
       if (allowPiped && !lines.length && /^END$/i.test(line.trim())) return;
       if (!lines.length && (!line.trim() || /^skip$/i.test(line.trim()))) return finish();
       if (/^END$/i.test(line.trim())) return finish();
@@ -1510,6 +1627,24 @@ async function readPostSubmitResult(page, options = {}) {
   const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 1200));
   const reloadWaitMs = Math.max(200, Number(options.reloadWaitMs ?? 2500));
   const allowReload = options.allowReload !== false;
+  const apiWaitMs = Math.max(0, Number(options.apiWaitMs ?? 10000));
+  const apiIntervalMs = Math.max(50, Number(options.apiIntervalMs ?? 1000));
+  let testId = options.testId || null;
+  if (!testId && typeof page.url === 'function') {
+    try {
+      testId = testIdFromUrl(page.url());
+    } catch (_error) {
+      testId = null;
+    }
+  }
+  let apiEligible = false;
+  if (testId && typeof page.url === 'function') {
+    try {
+      apiEligible = /^https:\/\/app\.onluyen\.vn(?:\/|$)/i.test(String(page.url() || ''));
+    } catch (_error) {
+      apiEligible = false;
+    }
+  }
 
   const extractDomStatus = () => page.evaluate(() => {
     const text = (document.querySelector('.page-scroll')?.innerText || document.body?.innerText || '').replace(/\u00a0/g, ' ');
@@ -1521,6 +1656,27 @@ async function readPostSubmitResult(page, options = {}) {
       gradingPending
     };
   }).catch(() => ({ score: null, gradingPending: false }));
+
+  if (options.api !== false && testId && apiEligible) {
+    const deadline = Date.now() + apiWaitMs;
+    let apiPending = false;
+    while (true) {
+      const apiResult = await fetchTestScoreFromPage(page, testId);
+      if (apiResult && apiResult.score !== null && apiResult.score !== undefined) {
+        return { score: apiResult.score, gradingPending: false };
+      }
+      if (apiResult) apiPending = true;
+      const domStatus = await extractDomStatus();
+      if (domStatus.score !== null) {
+        return { score: domStatus.score, gradingPending: false };
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(Math.min(apiIntervalMs, Math.max(0, deadline - Date.now())));
+    }
+    if (apiPending) {
+      return { score: null, gradingPending: true };
+    }
+  }
 
   const waitScoreOrPending = async timeout => {
     try {
@@ -2069,7 +2225,7 @@ async function processTest(page, url, context) {
     }
     const submittedAt = await submitTest(page);
     if (timePlan) submissionPlan.elapsedSeconds = Math.round((submittedAt - timePlan.startedAt) / 1000);
-    const postSubmit = await readPostSubmitResult(page);
+    const postSubmit = await readPostSubmitResult(page, { testId });
     const score = postSubmit.score;
     markAccountCompleted(context.accountCache, testId, { score, url });
     const currentCache = loadTestCache(testId);
@@ -2522,6 +2678,7 @@ module.exports = {
   login,
   testIdFromUrl,
   historyUrlForTest,
+  fetchTestScoreFromPage,
   inspectTestStatus,
   readResultScore,
   readPostSubmitResult,

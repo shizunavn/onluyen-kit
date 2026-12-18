@@ -184,6 +184,9 @@ const logs = [
     submitted: 10,
     skipped: 2,
     gradingPending: 1,
+    scored: 9,
+    averageScore: 8.62,
+    pendingScores: 1,
   },
   {
     name: LOG_STOPPED,
@@ -194,6 +197,9 @@ const logs = [
     submitted: 0,
     skipped: 0,
     gradingPending: 0,
+    scored: 4,
+    averageScore: 7.5,
+    pendingScores: 0,
   },
   {
     name: 'bulk-2026-12-03T20-14-55-006Z.json',

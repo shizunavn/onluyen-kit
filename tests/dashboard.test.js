@@ -143,6 +143,9 @@ async function main() {
     assert.equal(logs.json.logs[0].failed, 0, 'a skipped row is not a failure');
     assert.equal(logs.json.logs[0].skipped, 1);
     assert.equal(logs.json.logs[0].submitted, 1);
+    assert.equal(logs.json.logs[0].scored, 1, 'only rows with a real score are counted');
+    assert.equal(logs.json.logs[0].averageScore, 9);
+    assert.equal(logs.json.logs[0].pendingScores, 0, 'an ordinary skipped row is not pending grading');
 
     const detail = await call(`/api/logs/${encodeURIComponent(logs.json.logs[0].name)}`);
     assert.equal(detail.status, 200);
@@ -203,6 +206,13 @@ async function main() {
     const verifySnap = await call('/api/accounts/verify');
     assert.equal(verifySnap.status, 200);
     assert.equal(verifySnap.json.verification.running, false);
+
+    const scoreSnap = await call('/api/scores/refresh');
+    assert.equal(scoreSnap.status, 200);
+    assert.equal(scoreSnap.json.refresh.running, false);
+    const scoreStart = await call('/api/scores/refresh', { method: 'POST', body: {} });
+    assert.equal(scoreStart.status, 202);
+    assert.equal(scoreStart.json.refresh.running, false, 'missing refresher script in the temp root is reported, not crashed');
 
     assert.equal((await call('/api/runs/missing-id/prompt')).status, 404);
     assert.equal((await call('/api/runs/missing-id/input', { method: 'POST', body: {} })).status, 400);
