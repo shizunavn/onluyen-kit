@@ -85,6 +85,7 @@
         number,
         sourceId: rootEl.id,
         answerType,
+        ...(apiMatch?.maxScore !== undefined ? { maxScore: apiMatch.maxScore } : {}),
         origin: 'dom',
         ...(!matcher.toPromptContent(extract.metadata(promptElement)).ok ? { readError: 'Nội dung câu DOCX chưa render.' } : {}),
         prompt,

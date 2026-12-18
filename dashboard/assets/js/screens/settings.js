@@ -1,8 +1,5 @@
-/**
- * Settings screen: the six runner defaults (clamped server-side), read-only
- * vault/cache facts and a typed-confirmation cache cleanup that never touches
- * credentials or logs.
- */
+import { createSubmissionTargets } from '../components/submission-targets.js';
+
 export const meta = { id: 'settings', title: 'Thiết lập', icon: '⚙' };
 
 const FIELD_ERROR = {
@@ -174,6 +171,7 @@ export function mount(root, ctx) {
   }
 
   function renderForm() {
+    fields.submissionTargets = createSubmissionTargets(h, 'settings-targets', config.submissionTargets, refreshSaveState);
     const saveButton = h(
       'button',
       { type: 'button', class: 'olk-btn olk-btn--primary', 'on:click': () => void save(saveButton) },
@@ -226,6 +224,7 @@ export function mount(root, ctx) {
           limits.apiTimeoutSec[1],
         ),
       ),
+      fields.submissionTargets.element,
       h('div', { class: 'screen-settings__bar' }, saveButton, resetButton, saveNote),
     );
     formHost.replaceChildren(card);
@@ -253,7 +252,9 @@ export function mount(root, ctx) {
 
   function isDirty() {
     const next = snapshot();
-    return Object.keys(next).some((key) => next[key] !== initial?.[key]);
+    return Object.keys(next).some((key) => key === 'submissionTargets'
+      ? JSON.stringify(next[key]) !== JSON.stringify(initial?.[key] ?? { time: null, score: null })
+      : next[key] !== initial?.[key]);
   }
 
   function refreshSaveState() {

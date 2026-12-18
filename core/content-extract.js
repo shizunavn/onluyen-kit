@@ -1210,6 +1210,7 @@
       sourceId: question.numberQuestion ? String(question.numberQuestion) : null,
       typeAnswer: question.typeAnswer ?? 0,
       answerType: isTrueFalse ? 'TF' : isShortAnswer ? 'SHORT' : 'MCQ',
+      ...(Number.isFinite(question.maxScore) && question.maxScore >= 0 ? { maxScore: question.maxScore } : {}),
       prompt: fullPrompt,
       math_content: {
         version: 1,

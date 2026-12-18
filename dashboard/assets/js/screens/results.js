@@ -19,6 +19,9 @@ const DETAIL_COLUMNS = [
   { key: 'testId', label: 'Bài' },
   { key: 'state', label: 'Trạng thái' },
   { key: 'score', label: 'Điểm', align: 'right' },
+  { key: 'estimatedScore', label: 'Điểm dự kiến', align: 'right' },
+  { key: 'plannedSeconds', label: 'Mốc nộp (giây)', align: 'right' },
+  { key: 'elapsedSeconds', label: 'Thời lượng (giây)', align: 'right' },
   { key: 'submitted', label: 'Nộp bài' },
   { key: 'model', label: 'Model' },
   { key: 'reason', label: 'Lý do' },
@@ -430,12 +433,15 @@ export function mount(root, ctx) {
             render: (item) => (item.submitted ? 'Có' : '—'),
           };
         }
-        if (col.key === 'score') {
+        if (['score', 'estimatedScore', 'plannedSeconds', 'elapsedSeconds'].includes(col.key)) {
           return {
             key: col.key,
             label: col.label,
             align: 'right',
-            render: (item) => (item.score == null ? '—' : fmtNumber(item.score)),
+            render: (item) => {
+              const value = item[col.key];
+              return value == null ? '—' : fmtNumber(value, Number.isInteger(value) ? 0 : 2);
+            },
           };
         }
         if (col.key === 'reason') {

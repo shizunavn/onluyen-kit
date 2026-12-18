@@ -13,6 +13,7 @@ const contentExtract = require('../core/content-extract');
 const promptBuilder = require('../core/prompt-builder');
 const geminiClient = require('../core/gemini-client');
 const accountVault = require('./account-vault');
+const targets = require('./submission-targets');
 const promptSnapshots = new WeakMap();
 
 const ROOT = path.resolve(__dirname, '..');
@@ -144,6 +145,14 @@ function parseArgs(argv) {
       args.noPaste = true;
       explicit.add('noPaste');
     }
+    else if (Object.hasOwn(targets.TARGET_FLAGS, value)) {
+      const [group, key] = targets.TARGET_FLAGS[value];
+      args.submissionTargets ??= {};
+      args.submissionTargets[group] = key === null ? null : {
+        ...args.submissionTargets[group],
+        [key]: targets.parseTargetNumber(argv[++index], value)
+      };
+    }
     else if (value === '--submit') args.submit = true;
     else if (value === '--dry-run') args.submit = false;
     else if (value === '--headless') {
@@ -199,6 +208,7 @@ function resolveRunnerOptions(args, config = {}) {
 
   return {
     ...args,
+    submissionTargets: targets.resolveTargets(args.submissionTargets, config.submissionTargets),
     headless: explicit.has('headless')
       ? args.headless
       : (typeof config.headless === 'boolean' ? config.headless : args.headless),
@@ -1115,10 +1125,12 @@ async function enterTest(page, options = {}) {
     } catch (_error) {}
   };
 
+  let startAction = '';
   for (let attempt = 0; attempt < 4; attempt++) {
     if (await page.$(activeStepSelector)) {
+      const enteredAt = Date.now();
       await waitHydrated();
-      return;
+      return { enteredAt, fresh: !!startAction && !/^tiếp tục/i.test(startAction) };
     }
     const clicked = await page.evaluate(() => {
       const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], .btn-test'));
@@ -1129,10 +1141,12 @@ async function enterTest(page, options = {}) {
         return rect.width > 0 && rect.height > 0 && /^(làm bài|bắt đầu|bắt đầu làm bài|tiếp tục|tiếp tục làm bài|vào làm|làm lại)$/i.test(text);
       });
       if (!target) return false;
+      const action = (target.innerText || '').replace(/\s+/g, ' ').trim();
       target.click();
-      return true;
+      return action;
     });
     if (!clicked) break;
+    startAction = clicked;
     await sleep(600);
     await page.evaluate(() => {
       const modal = document.querySelector('.modal.show, [role="dialog"], .swal2-container');
@@ -1153,7 +1167,9 @@ async function enterTest(page, options = {}) {
   if (!await page.$(activeStepSelector)) {
     throw new Error('Link chưa mở được giao diện làm bài. Hãy dùng link bài test hoặc link /school/test/step/.');
   }
+  const enteredAt = Date.now();
   await waitHydrated();
+  return { enteredAt, fresh: !!startAction && !/^tiếp tục/i.test(startAction) };
 }
 
 async function collectDomQuestion(page) {
@@ -1350,8 +1366,10 @@ async function runAnswers(page, answers, totalQuestions, strict = true) {
 
 async function submitTest(page) {
   let dialogAccepted = false;
+  let submittedAt = null;
   const dialogHandler = async dialog => {
     dialogAccepted = true;
+    submittedAt = Date.now();
     await dialog.accept();
   };
   page.on('dialog', dialogHandler);
@@ -1371,6 +1389,7 @@ async function submitTest(page) {
       return true;
     });
     if (!clicked) throw new Error('Đã điền xong nhưng không tìm thấy nút Nộp bài.');
+    submittedAt ??= Date.now();
     await sleep(400);
 
     const confirmDeadline = Date.now() + 10000;
@@ -1417,6 +1436,7 @@ async function submitTest(page) {
       } catch (_navigationInProgress) {
         break;
       }
+      if (state === 'clicked') submittedAt = Date.now();
       if (state === 'clicked' || state === 'done') break;
       await sleep(250);
     }
@@ -1428,6 +1448,7 @@ async function submitTest(page) {
     } catch (_error) {
       throw new Error('Đã bấm Nộp bài nhưng chưa thấy trang Kết quả xác nhận.');
     }
+    return submittedAt;
   } finally {
     page.off('dialog', dialogHandler);
   }
@@ -1867,9 +1888,14 @@ async function processTest(page, url, context) {
     await waitForRouteToSettle(page);
   }
 
+  const timeSettings = context.submissionTargets?.time;
+  const examDuration = timeSettings && !isExportOnlyPrompt(context) ? await targets.readExamDuration(page) : null;
+  if (timeSettings && !isExportOnlyPrompt(context)) context.assignmentList ??= targets.readAssignmentList(page);
+  const assignment = context.assignmentList ? targets.assignmentTiming(await context.assignmentList, testId) : null;
+  let entry;
   if (existingStatus.completed) {
     try {
-      await enterTest(page, { timeoutMs: 3000 });
+      entry = await enterTest(page, { timeoutMs: 3000 });
     } catch (error) {
       if (/Link chưa mở được giao diện làm bài/i.test(error?.message || '')) {
         log('  SKIP: tài khoản đã hoàn thành bài này (không có nút làm lại).');
@@ -1878,7 +1904,24 @@ async function processTest(page, url, context) {
       throw error;
     }
   } else {
-    await enterTest(page);
+    entry = await enterTest(page);
+  }
+  if (existingStatus.inProgress) entry.fresh = false;
+  entry.durationSeconds = examDuration;
+  const submissionPlan = {};
+  let timePlan = null;
+  if (timeSettings && !isExportOnlyPrompt(context)) {
+    const remaining = await targets.readRemainingSeconds(page);
+    timePlan = targets.planSubmissionTime(timeSettings, entry, assignment, Date.now(), remaining);
+    submissionPlan.plannedSeconds = Math.round((timePlan.selectedAt - timePlan.startedAt) / 1000);
+    submissionPlan.limitSeconds = timePlan.durationSeconds;
+    submissionPlan.timeSource = timePlan.source;
+    if (!timePlan.personalLimitKnown) log('  Cảnh báo: chưa xác định được đồng hồ của lượt làm bài.');
+    if (timePlan.durationSeconds !== null) log(`  Thời lượng đề: ${timePlan.durationSeconds / 60} phút (${examDuration ? 'trang chi tiết' : 'API'}).`);
+    const minutes = Math.floor(submissionPlan.plannedSeconds / 60);
+    const seconds = String(submissionPlan.plannedSeconds % 60).padStart(2, '0');
+    log(`  Nộp dự kiến sau ${minutes}:${seconds} kể từ lúc vào giao diện làm bài${timePlan.source ? ` · nguồn: ${timePlan.source}` : ''}.`);
+    if (timePlan.adjusted) log('  Đã điều chỉnh mốc nộp theo giới hạn thời gian của đề.');
   }
 
   // The browser driver owns the complete source snapshot. Prompt generation,
@@ -1991,11 +2034,41 @@ async function processTest(page, url, context) {
 
   if (exportedEarly) return exportedEarly;
 
-  await runAnswers(page, answers, questions.length);
+  let runPayload = answers;
+  const scoreSettings = context.submissionTargets?.score;
+  if (scoreSettings) {
+    const scorePlan = targets.planScoreAnswers(questions, answers, snapshot, scoreSettings);
+    if (!scorePlan) {
+      const reason = 'Chưa tính được điểm mục tiêu với loại đề hoặc lựa chọn hiện tại.';
+      log(`  Cảnh báo: ${reason}`);
+      if (context.submit) return { url, ok: true, skipped: true, reason, submissionPlan, finalUrl: page.url() };
+    } else {
+      submissionPlan.estimatedScore = scorePlan.estimate;
+      const statements = scorePlan.changedStatements ? `, đổi ${scorePlan.changedStatements} ý Đúng/Sai` : '';
+      log(`  Điểm dự kiến ${scorePlan.estimate}/10 (${scorePlan.basis}), đổi lựa chọn ở ${scorePlan.changed} câu${statements}.`);
+      if (scorePlan.adjusted) log('  Đã chọn mức điểm khả thi gần mục tiêu nhất.');
+      if (context.submit) runPayload = scorePlan.payload;
+    }
+  }
+  const planFields = Object.keys(submissionPlan).length ? { submissionPlan } : {};
+  await runAnswers(page, runPayload, questions.length);
   log(`  Đã điền và xác nhận ${questions.length}/${questions.length} câu.`);
 
   if (context.submit) {
-    await submitTest(page);
+    if (timePlan) {
+      const filledPath = page.url();
+      const stillActive = async () => !page.isClosed() && page.url() === filledPath
+        && await page.evaluate(() => [...document.querySelectorAll('button, a')].some(node =>
+          /^nộp\s*bài$/i.test(node.innerText?.trim()) && node.getClientRects().length > 0)).catch(() => false);
+      if (Date.now() < timePlan.selectedAt) log('  Đang chờ đến mốc nộp dự kiến.');
+      if (!await targets.waitToSubmit(page, timePlan, stillActive)) {
+        const reason = 'Đề đã hết hạn hoặc không còn ở màn hình nộp bài.';
+        log(`  SKIP: ${reason}`);
+        return { url, ok: true, skipped: true, reason, ...planFields, finalUrl: page.url() };
+      }
+    }
+    const submittedAt = await submitTest(page);
+    if (timePlan) submissionPlan.elapsedSeconds = Math.round((submittedAt - timePlan.startedAt) / 1000);
     const postSubmit = await readPostSubmitResult(page);
     const score = postSubmit.score;
     markAccountCompleted(context.accountCache, testId, { score, url });
@@ -2026,6 +2099,7 @@ async function processTest(page, url, context) {
       questions: questions.length,
       submitted: true,
       score,
+      ...planFields,
       ...(postSubmit.gradingPending ? { gradingPending: true } : {}),
       model,
       finalUrl: page.url()
@@ -2033,7 +2107,7 @@ async function processTest(page, url, context) {
   } else {
     log('  Dry-run: đã điền xong, chưa nộp bài.');
   }
-  return { url, ok: true, questions: questions.length, submitted: context.submit, model, finalUrl: page.url() };
+  return { url, ok: true, questions: questions.length, submitted: context.submit, model, ...planFields, finalUrl: page.url() };
 }
 
 function writeLog(results) {
@@ -2154,6 +2228,7 @@ async function runAccountSession(options) {
     logPrefix,
     pasteAsked: new Set(),
     submit: options.submit,
+    submissionTargets: options.submissionTargets,
     force: !!options.force,
     noPaste: !!options.noPaste,
     mode: options.mode || 'ask',
@@ -2340,6 +2415,7 @@ async function main() {
           executablePath,
           headless: args.headless,
           submit: args.submit,
+          submissionTargets: args.submissionTargets,
           force: args.force,
           noPaste: args.noPaste,
           mode: args.mode,
@@ -2388,6 +2464,7 @@ async function main() {
         executablePath,
         headless: args.headless,
         submit: args.submit,
+        submissionTargets: args.submissionTargets,
         force: args.force,
         noPaste: args.noPaste,
         mode: args.mode,

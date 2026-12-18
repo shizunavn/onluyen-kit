@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const readers = require('./readers');
 const { redact } = require('./redact');
 const { serveStatic } = require('./static');
+const { resolveTargets } = require('../submission-targets');
 
 const COOKIE_NAME = 'olk_dash';
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -389,6 +390,7 @@ function createRequestHandler({ root, token, runManager, verifyManager }) {
         accounts,
         links,
         submit,
+        submissionTargets: resolveTargets(body.submissionTargets, config.submissionTargets),
         dryRun: dryRun === undefined ? true : dryRun,
         headless: headless === undefined ? config.headless : headless,
         prescan: prescan === undefined ? config.prescan : prescan,

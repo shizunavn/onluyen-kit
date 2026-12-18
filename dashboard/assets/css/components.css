@@ -999,3 +999,34 @@ input.olk-switch {
     content: none;
   }
 }
+.olk-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--sp-3);
+  margin-block: var(--sp-3);
+}
+
+.olk-targets__group {
+  min-width: 0;
+  margin: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.olk-targets__legend {
+  padding-inline: var(--sp-1);
+  font-weight: 600;
+}
+
+.olk-targets__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.olk-targets__fields {
+  display: grid;
+  gap: var(--sp-2);
+}

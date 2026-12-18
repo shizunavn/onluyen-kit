@@ -8,6 +8,7 @@ const path = require('node:path');
 const puppeteer = require('puppeteer');
 const accountVault = require('../cli/account-vault');
 const cliMenu = require('../cli/menu');
+const submission = require('../cli/submission-targets');
 const {
   parseArgs,
   loadRunnerConfig,
@@ -337,6 +338,21 @@ assert.throws(
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const page = await browser.newPage();
+    await page.setContent('<div class="submit-bar">Thời gian còn lại: 00:03</div><div>Thời gian còn lại: <span>00:04:17</span></div>');
+    assert.equal(await submission.readRemainingSeconds(page), 257);
+    await page.setContent('<div class="submit-bar">Thời gian còn lại: 00:03</div>');
+    assert.equal(await submission.readRemainingSeconds(page), null, 'button countdown is not the exam clock');
+    await page.setContent(`
+      <div class="item-content-explain">
+        <span class="item-content-explain-1"><div class="item-content-header">Thời gian quy định</div></span>
+        <span class="item-content-explain-3">30 phút</span>
+      </div>
+      <app-test-school-step-header><div class="timer">
+        <div class="app-timer-docx-2025"><span class="pause-timer">28:33</span></div>
+      </div></app-test-school-step-header>
+    `);
+    assert.equal(await submission.readExamDuration(page), 1800);
+    assert.equal(await submission.readRemainingSeconds(page), 1713);
     const port = server.address().port;
     await page.goto(`http://127.0.0.1:${port}/login`);
     await login(page, { username: 'student', password: 'secret' });
@@ -546,6 +562,100 @@ assert.throws(
   assert.equal(parseArgs(['--api']).mode, 'api');
   assert.equal(parseArgs(['--scan-only']).scanOnly, true);
   assert.equal(parseArgs(['--no-prescan']).prescan, false);
+
+  const targetConfig = { submissionTargets: { time: { minMinutes: 15 }, score: { target: 8 } } };
+  assert.deepEqual(resolveRunnerOptions(parseArgs(['--score-jitter', '0,25']), targetConfig).submissionTargets, {
+    time: { minMinutes: 15, jitterMinutes: 2 },
+    score: { target: 8, jitter: 0.25 }
+  });
+  assert.equal(resolveRunnerOptions(parseArgs(['--no-score-target']), targetConfig).submissionTargets.score, null);
+  assert.throws(() => resolveRunnerOptions(parseArgs(['--target-score', '11']), targetConfig), /Điểm mục tiêu/);
+  assert.throws(() => parseArgs(['--submit-after-min', '--submit']), /cần một giá trị số/);
+
+  const entryTime = 1700000000000;
+  const timingPayload = { data: [{ data: [{ type: 0, data: [{
+    id: 'example-assignment', assignClassLogId: 'example-log', duration: 2700, timeExpired: entryTime / 1000 + 3700
+  }] }] }] };
+  const listed = submission.assignmentTiming(timingPayload, 'example-log');
+  assert.deepEqual(listed, { durationSeconds: 2700, expiresAt: entryTime + 3700000 });
+  assert.equal(submission.assignmentTiming(timingPayload, 'another-assignment'), null);
+  const entry = { enteredAt: entryTime, fresh: true };
+  for (const [duration, selected] of [[300, 255], [600, 555], [900, 855], [1800, 900], [2700, 900]]) {
+    const plan = submission.planSubmissionTime({ minMinutes: 15, jitterMinutes: 2 },
+      entry, { ...listed, durationSeconds: duration }, entryTime, null, () => 0);
+    assert.equal(plan.selectedAt, entryTime + selected * 1000);
+    assert.equal(plan.adjusted, duration <= 900);
+  }
+  const resumed = submission.planSubmissionTime({ minMinutes: 15, jitterMinutes: 2 }, { ...entry, fresh: false }, listed, entryTime, 300, () => 0);
+  assert.equal(resumed.source, 'đồng hồ làm bài');
+  assert.equal(resumed.deadlineAt, entryTime + 300000);
+  const docxTiming = submission.planSubmissionTime({ minMinutes: 60, jitterMinutes: 2 },
+    { ...entry, fresh: false, durationSeconds: 1800 }, null, entryTime, 1713, () => 0);
+  assert.equal(docxTiming.startedAt, entryTime - 87000);
+  assert.equal(docxTiming.selectedAt - docxTiming.startedAt, 1755000);
+  assert.equal(docxTiming.adjusted, true);
+  const expired = submission.planSubmissionTime({ minMinutes: 15, jitterMinutes: 2 }, entry, listed, entryTime, 0, () => 0);
+  assert.equal(expired.deadlineAt, entryTime);
+  const fakePage = { isClosed: () => false, evaluate: async () => null };
+  let clock = entryTime;
+  const advance = async ms => { clock += ms; };
+  assert.equal(await submission.waitToSubmit(fakePage, resumed, async () => true, () => clock, advance), true);
+  assert.equal(clock, entryTime, 'an elapsed target is immediately ready when resuming');
+  assert.equal(await submission.waitToSubmit(fakePage, docxTiming, async () => true, () => clock, advance), true);
+  assert.equal(clock, docxTiming.selectedAt);
+  assert.equal(await submission.waitToSubmit(fakePage, resumed, async () => false, () => clock, advance), false);
+  assert.equal(await submission.waitToSubmit(fakePage, expired, async () => true, () => clock, advance), false);
+
+  const scoringMath = require('../math-content');
+  const scoringQuestions = Array.from({ length: 4 }, (_, index) => ({
+    number: index + 1,
+    sourceId: `question-${index}`,
+    prompt: `Chọn số cho câu ${index + 1}.`,
+    answerType: 'MCQ',
+    choices: [{ label: 'A', idOption: 'correct', text: '1' }, { label: 'B', idOption: 'other', text: '2' }]
+  }));
+  const scoringAnswers = scoringQuestions.map(question => ({
+    cau: question.number, id: question.sourceId, loai: 'MCQ', dap_an: 'A',
+    noi_dung_cau_hoi: question.prompt, noi_dung_dap_an: '1', id_dap_an: 'correct'
+  }));
+  const scoringSnapshot = { id: 'example-snapshot', signature: scoringMath.signature(scoringQuestions) };
+  const scorePreview = submission.planScoreAnswers(scoringQuestions, scoringAnswers, scoringSnapshot, { target: 8, jitter: 0.5 }, () => 0);
+  assert.equal(scorePreview.estimate, 7.5);
+  assert.equal(scorePreview.changed, 1);
+  assert.equal(scorePreview.payload[0].id_dap_an, 'other');
+  assert.equal(scoringAnswers[0].id_dap_an, 'correct', 'the original answer bank stays intact');
+  assert.equal(submission.planScoreAnswers(scoringQuestions, scoringAnswers, scoringSnapshot, { target: 9, jitter: 0 }, () => 0).estimate, 10);
+  assert.equal(submission.planScoreAnswers(scoringQuestions, scoringAnswers, scoringSnapshot, { target: 0, jitter: 0 }, () => 0).changed, 4);
+  assert.equal(submission.planScoreAnswers(scoringQuestions, scoringAnswers, scoringSnapshot, { target: 8, jitter: 3 }, () => 0).estimate, 10);
+  assert.equal(submission.planScoreAnswers(scoringQuestions, scoringAnswers, scoringSnapshot, { target: 8, jitter: 3 }, () => 0.99).estimate, 5);
+  const tfQuestions = Array.from({ length: 8 }, (_, i) => ({
+    number: i + 1, sourceId: `tf-${i + 1}`, prompt: `Xác định đúng sai cho câu ${i + 1}.`,
+    maxScore: 1.25, answerType: 'TF',
+    choices: [...'abcd'].map((label, index) => ({ label, text: `${index + 1}`, idOption: `${i + 1}-${label}` }))
+  }));
+  const tfSnapshot = { id: 'verified-tf-snapshot', signature: scoringMath.signature(tfQuestions) };
+  const tfAnswers = tfQuestions.map(question => ({
+    cau: question.number, id: question.sourceId, loai: 'TF', snapshot_id: tfSnapshot.id,
+    dap_an: { a: 'Đúng', b: 'Sai', c: 'Đúng', d: 'Sai' }
+  }));
+  const feasibleTf = [8.75, 8.88, 9.06, 9.38];
+  for (const random of [0, 0.27, 0.6, 0.99]) {
+    const plan = submission.planScoreAnswers(tfQuestions, tfAnswers, tfSnapshot, { target: 9, jitter: 0.5 }, () => random);
+    const ratios = [0, 0.1, 0.25, 0.5, 1];
+    const correctCounts = plan.payload.map((entry, i) =>
+      Object.keys(entry.dap_an).filter(key => entry.dap_an[key] === tfAnswers[i].dap_an[key]).length);
+    assert.ok(feasibleTf.includes(plan.estimate));
+    assert.equal(plan.estimate, Number(correctCounts.reduce((total, correct) => total + 1.25 * ratios[correct], 0).toFixed(2)));
+    assert.equal(plan.changedStatements, 32 - correctCounts.reduce((total, correct) => total + correct, 0));
+    assert.equal(tfAnswers[0].dap_an.a, 'Đúng', 'keeps the full-score answer key untouched');
+  }
+  const mixedQuestions = [{ ...tfQuestions[0], maxScore: 1 }, { ...scoringQuestions[1], maxScore: 0.25 }];
+  const mixedSnapshot = { id: tfSnapshot.id, signature: scoringMath.signature(mixedQuestions) };
+  const mixedPlan = submission.planScoreAnswers(mixedQuestions, [tfAnswers[0], scoringAnswers[1]], mixedSnapshot, { target: 6, jitter: 0 }, () => 0);
+  assert.equal(mixedPlan.estimate, 6);
+  assert.equal(mixedPlan.changedStatements, 1);
+  assert.equal(submission.planScoreAnswers(tfQuestions.map(({ maxScore, ...question }) => question),
+    tfAnswers, tfSnapshot, { target: 9, jitter: 0.5 }), null, 'never guesses TF question weights');
 
   let activeWorkers = 0;
   let maxActiveWorkers = 0;

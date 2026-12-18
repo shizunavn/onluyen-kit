@@ -1,5 +1,7 @@
 'use strict';
 
+const { resolveTargets } = require('../submission-targets');
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -195,6 +197,7 @@ function countGeminiKeys(raw, root = null) {
 
 function normalizeConfig(raw, root = null) {
   const config = {};
+  config.submissionTargets = resolveTargets(raw.submissionTargets);
   config.headless = typeof raw.headless === 'boolean' ? raw.headless : DEFAULT_CONFIG.headless;
 
   const concurrency = toFiniteNumber(raw.concurrency);
@@ -378,6 +381,9 @@ function writeConfig(root, incoming) {
   const raw = readRawConfig(root);
   const next = { ...raw };
   const warnings = [];
+  if (Object.hasOwn(incoming, 'submissionTargets')) {
+    next.submissionTargets = resolveTargets(incoming.submissionTargets, raw.submissionTargets);
+  }
 
   if (Object.prototype.hasOwnProperty.call(incoming, 'headless')) {
     if (typeof incoming.headless !== 'boolean') throw userError('headless phải là true hoặc false.');
@@ -807,6 +813,11 @@ function readLog(root, name) {
       reason: row.reason != null ? redact(String(row.reason)) : null,
       questions: Number.isFinite(Number(row.questions)) ? Number(row.questions) : 0,
       score: row.score == null ? null : row.score,
+      ...(isPlainObject(row.submissionPlan) ? {
+        estimatedScore: Number.isFinite(row.submissionPlan.estimatedScore) ? row.submissionPlan.estimatedScore : null,
+        plannedSeconds: Number.isFinite(row.submissionPlan.plannedSeconds) ? row.submissionPlan.plannedSeconds : null,
+        elapsedSeconds: Number.isFinite(row.submissionPlan.elapsedSeconds) ? row.submissionPlan.elapsedSeconds : null
+      } : {}),
       submitted: !!row.submitted,
       gradingPending: !!row.gradingPending,
       model: row.model != null ? redact(String(row.model)) : null

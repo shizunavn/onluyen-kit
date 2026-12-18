@@ -7,6 +7,7 @@ const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const readers = require('./readers');
 const { redact } = require('./redact');
+const { targetArgs } = require('../submission-targets');
 
 const MAX_LINES = 2000;
 const REPLAY_LINES = 500;
@@ -33,6 +34,7 @@ function publicRun(run) {
     status: run.status,
     dryRun: run.dryRun,
     submit: run.submit,
+    ...(run.submissionTargets ? { submissionTargets: run.submissionTargets } : {}),
     mode: run.mode,
     headless: run.headless,
     concurrency: run.concurrency,
@@ -96,6 +98,7 @@ function buildRunArgs(params, linksPath) {
   if (params.mode === 'prompt') args.push('--stdin-prompt');
   if (params.mode === 'ask') args.push('--no-paste');
   if (params.prescan === false) args.push('--no-prescan');
+  args.push(...targetArgs(params.submissionTargets));
   return args;
 }
 
@@ -257,7 +260,11 @@ function createRunManager({ root, replay } = {}) {
     run._buffer.push(entry);
     if (run._buffer.length > MAX_LINES) run._buffer.splice(0, run._buffer.length - MAX_LINES);
     const summary = parseSummaryLine(line);
-    if (summary) run._summary = summary;
+    if (summary) {
+      run._summary = summary;
+      // The final summary follows all answer prompts. Release the pipe so the CLI can exit on Windows.
+      if (run.mode === 'prompt' && run._child?.stdin?.writable) run._child.stdin.end();
+    }
     updatePromptState(run, line);
     broadcast(run, 'log', entry);
   }
@@ -373,6 +380,7 @@ function createRunManager({ root, replay } = {}) {
       status: 'running',
       dryRun: params.submit ? false : params.dryRun !== false,
       submit: !!params.submit,
+      submissionTargets: params.submissionTargets,
       mode: params.mode,
       headless: !!params.headless,
       concurrency: params.concurrency,

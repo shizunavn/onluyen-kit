@@ -73,20 +73,24 @@ run = {
   Replace semantics: the textarea is the file. Comment lines (`#`) and their order are preserved; invalid lines are
   dropped and reported; duplicates inside the text are dropped and counted.
   Valid line = `https://app.onluyen.vn/...` with a 24-hex test id (accept `test/<id>`, `test/practice/<id>`, one URL per line, `#` comments ignored).
-- `GET /api/config` → `{ ok, config, limits }`; `config = {headless, concurrency, prescan, prescanConcurrency, mode, apiTimeoutSec, geminiKeyCount}`.
-  `PUT /api/config` `{config}` → `{ ok, config, warnings }`. Only those six keys are written; `geminiApiKeys` in
+- `GET /api/config` → `{ ok, config, limits }`; `config = {headless, concurrency, prescan, prescanConcurrency, mode, apiTimeoutSec, submissionTargets, geminiKeyCount}`.
+  `PUT /api/config` `{config}` → `{ ok, config, warnings }`. `geminiApiKeys` in
   `config.json` is preserved and never returned. Clamp `concurrency`/`prescanConcurrency` to `1..8`,
   `apiTimeoutSec` `5..600`, `mode` to `api|prompt|ask`.
+  `submissionTargets` accepts `{time: {minMinutes, jitterMinutes} | null, score: {target, jitter} | null}`.
+  An omitted group inherits the saved value. A null group disables it. Score values accept decimals from 0 to 10.
 - `POST /api/cache/clear` `{confirm:"XOA"}` → `{ ok, removed:{tests,prompts,temp,reports} }`; deletes only
   `cache/tests/*.json`, `cache/prompts/*`, `cache/dashboard/*` and `cache/onluyen-match-report.json`
   (never credentials, logs or config). Missing `confirm` → `400`.
 - `GET /api/logs` → `{ ok, logs:[{name,createdAt,total,ok,failed,submitted,skipped,gradingPending}] }`  (only `^bulk-[\dTZ.\-]+\.json$`, newest first).
 - `GET /api/logs/:name` → `{ ok, name, rows:[{accountAlias,url,testId,ok,skipped,reason,questions,score,submitted,gradingPending,model}] }`.
+  Rows with a submission plan may include `estimatedScore`, `plannedSeconds` and `elapsedSeconds`.
 - `GET /api/runs` → `{ ok, runs:[run], active:run|null }`.
-- `POST /api/runs` `{ accounts?:[alias], links?:[url], mode?, dryRun?=true, submit?=false, confirm?, concurrency?, prescan?, headless? }`
+- `POST /api/runs` `{ accounts?:[alias], links?:[url], mode?, dryRun?=true, submit?=false, confirm?, concurrency?, prescan?, headless?, submissionTargets? }`
   → `202 { ok, run }`. `submit:true` requires `confirm === "NOP"` else `400`. `409 RUN_ACTIVE` when one runs.
   Spawns: `process.execPath cli/bulk-runner.js --links <file> --mode <m> --concurrency <n> [--headless] [--dry-run|--submit] [--account a,b | --all-accounts] [--no-paste]`
   (`--no-paste` whenever mode is `ask`, so a piped stdin never blocks). Child stdin is a pipe, cwd = repo root.
+  Resolved submission targets are passed to the child as CLI flags and returned on the run.
 - `POST /api/runs/:id/stop` → `{ ok, run }`; SIGINT, then `taskkill /PID <pid> /T /F` after 10 s.
 - `GET /api/runs/:id/stream` → SSE: `retry: 2000`, replay last 500 buffered lines, then
   `event: log` `data: {"ts","stream":"out"|"err","line"}`, `event: status` `data: run`,

@@ -103,6 +103,17 @@ async function main() {
     assert.deepEqual(rawConfig.geminiApiKeys, [GEMINI_KEY], 'gemini keys preserved on disk');
 
     const badConfig = await call('/api/config', { method: 'PUT', body: { config: { headless: 'yes' } } });
+    const configuredTargets = await call('/api/config', {
+      method: 'PUT',
+      body: { config: { submissionTargets: { score: { target: 8, jitter: 0.25 } } } },
+    });
+    assert.equal(configuredTargets.status, 200);
+    assert.deepEqual(configuredTargets.json.config.submissionTargets, { time: null, score: { target: 8, jitter: 0.25 } });
+    const badTargets = await call('/api/config', {
+      method: 'PUT',
+      body: { config: { submissionTargets: { score: { target: 8, jitter: -1 } } } },
+    });
+    assert.equal(badTargets.status, 400);
     assert.equal(badConfig.status, 400);
     passed += 1;
     console.log('ok config clamping, warnings and key preservation');
@@ -360,8 +371,10 @@ async function main() {
       const runnerPath = path.join(root, 'cli', 'bulk-runner.js');
       fs.writeFileSync(path.join(pipeTmp, 'cli', 'bulk-runner.js'), [
         "const fs = require('node:fs');",
-        `const { askExternalAnswerPayload } = require(${JSON.stringify(runnerPath)});`,
+        `const { askExternalAnswerPayload, parseArgs, resolveRunnerOptions } = require(${JSON.stringify(runnerPath)});`,
         "if (!process.argv.includes('--stdin-prompt')) process.exit(2);",
+        "const targets = resolveRunnerOptions(parseArgs(process.argv.slice(2))).submissionTargets;",
+        "if (targets.time?.minMinutes !== 15 || targets.score?.target !== 8 || targets.score?.jitter !== .25) process.exit(5);",
         `const promptFile = ${JSON.stringify(promptFile)};`,
         `const imagesDir = ${JSON.stringify(imagesDir)};`,
         "fs.writeFileSync(promptFile, 'PROMPT SAMPLE\\n1. Cau 1?', 'utf8');",
@@ -375,7 +388,7 @@ async function main() {
         "  if (!Array.isArray(pasted) || pasted.length !== 1 || pasted[0]?.dap_an !== 'A') process.exit(3);",
         "  console.log('  JSON từ AI bên ngoài khớp 2/2 câu.');",
         `  console.log('Tổng cộng 1/1 lượt bài thành công (0 bỏ qua). Log: ' + ${JSON.stringify(path.join(pipeTmp, 'logs', 'bulk-2026-01-02T03-04-05-000Z.json'))});`,
-        "  process.exit(0);",
+        "  process.stdin.resume();",
         "})().catch(err => { console.error(err); process.exit(4); });",
       ].join('\n'));
 
@@ -384,9 +397,13 @@ async function main() {
       const pCall = (p, options) => request(pipeApp.port, p, { ...options, headers: { cookie: pipeCookie, ...(options?.headers || {}) } });
       const started = await pCall('/api/runs', {
         method: 'POST',
-        body: { mode: 'prompt', accounts: ['acc1'], links: [FIRST_URL], dryRun: true },
+        body: { mode: 'prompt', accounts: ['acc1'], links: [FIRST_URL], dryRun: true,
+          submissionTargets: { time: { minMinutes: 15 }, score: { target: 8, jitter: 0.25 } } },
       });
       assert.equal(started.status, 202);
+      assert.deepEqual(started.json.run.submissionTargets, {
+        time: { minMinutes: 15, jitterMinutes: 2 }, score: { target: 8, jitter: 0.25 },
+      });
       const runId = started.json.run.id;
 
       let waitingRun = null;

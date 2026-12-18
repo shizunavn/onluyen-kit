@@ -17,6 +17,8 @@ Extension chạy trực tiếp bằng JavaScript thuần, không cần cài Node
 
 Khi kéo code mới về, bấm Reload trên trang quản lý extension và `F5` lại tab Onluyen.
 
+Các bản đóng gói CRX và ZIP của extension có trên [GitHub Releases](https://github.com/shizunavn/onluyen-kit/releases). Để dùng CLI và dashboard, clone repo hoặc tải mã nguồn của bản phát hành.
+
 ### Orion trên iOS / iPadOS (thử nghiệm)
 
 Orion trên iOS 17+ (`>= 1.5.7`) cho phép cài extension từ file cục bộ:
@@ -117,14 +119,27 @@ node cli/bulk-runner.js --links bulk-tests.txt --answers answers.json --dry-run 
 | `--export-prompt-only` | Tắt | Xuất file prompt và sao chép clipboard rồi thoát, không chờ dán JSON. |
 | `--scan-only` / `--no-prescan` | Bật quét trước | Quét song song để gom đáp án History từ tài khoản đã làm sẵn; `--scan-only` chỉ kiểm tra trạng thái. |
 | `--concurrency <N>` (`-j`) | `2` (hoặc `config.json`) | Số tài khoản chạy song song (tối đa `8`), dùng chung trình duyệt và cache đáp án. |
-| `--config <file>` | `config.json` | File cấu hình `headless`, `concurrency`, `prescanConcurrency`, `prescan`, `mode`, `apiTimeoutSec`. Xem `config.example.json`. |
+| `--config <file>` | `config.json` | File cấu hình runner, gồm `submissionTargets` để lưu mặc định cho mốc nộp và mục tiêu điểm. Xem `config.example.json`. |
 | `--api-timeout <sec>` | `90` | Timeout (giây) cho mỗi request Gemini API. |
 | `--answers <files>` | (trống) | File JSON đáp án có sẵn (nhiều file cách nhau bằng dấu phẩy). |
 | `--gemini-config <file>` | `config.json` | File chứa `geminiApiKeys` / `paidApiKeys` (hoặc dùng env `GEMINI_API_KEY` / `GEMINI_API_KEYS`). |
 | `--dry-run` / `--submit` | `--dry-run` | `--submit` bật kiểm tra Strict toàn đề trước khi nộp bài. |
+| `--submit-after-min <phút>` / `--submit-jitter-min <phút>` | Tắt / `2` khi bật | Chọn mốc nộp từ phút mục tiêu đến phút mục tiêu cộng biên độ, có điều chỉnh theo giới hạn của đề. |
+| `--target-score <điểm>` / `--score-jitter <điểm>` | Tắt / `0.5` khi bật | Chọn điểm dự kiến trong khoảng mục tiêu ± biên độ trên thang 0–10. Biên độ 0 dùng một mốc điểm. |
+| `--no-submit-target` / `--no-score-target` |  | Tắt mục tương ứng cho lượt chạy hiện tại. |
 | `--auto` / `--no-paste` | Tắt | Không dừng chờ dán JSON thủ công, tự dùng cache/History/Gemini. |
 | `--force` | Tắt | Bỏ qua cache skip cục bộ của tài khoản để kiểm tra lại bài trực tiếp. |
 | `--headed` / `--headless` | `--headed` | Hiện hoặc ẩn cửa sổ trình duyệt. |
+
+Ví dụ xem trước mốc nộp 15–17 phút và điểm dự kiến 7,5–8,5:
+
+```sh
+node cli/bulk-runner.js --submit-after-min 15 --submit-jitter-min 2 --target-score 8 --score-jitter 0.5 --dry-run
+```
+
+Menu CLI và mục **Thiết lập** trên dashboard lưu mặc định vào `submissionTargets` trong `config.json`. Có thể chỉnh ở từng lượt trong menu hoặc màn **Lượt chạy**. Runner đọc thời lượng ở trang chi tiết hoặc trong API danh sách bài, rồi dùng đồng hồ làm bài và hạn nộp đọc được để giới hạn mốc chờ. Khi chưa xác định được đồng hồ của đề, runner hiển thị cảnh báo.
+
+Với đề chỉ có câu trắc nghiệm một đáp án, runner ước tính chia đều. Với đề có câu Đúng/Sai 4 ý, runner dùng điểm tối đa từng câu từ API và thang 0%, 10%, 25%, 50%, 100% theo số ý đúng như trong [bài mẫu Onluyen](https://flexilearn.onluyen.vn/scorm/scormfiles/6e7437e665255ac5d823ac6a/index.html). Đề thiếu trọng số hoặc có dạng câu chưa hỗ trợ được bỏ qua khi bật mục tiêu điểm và nộp thật. Dry-run vẫn điền bộ đáp án gốc và hiển thị điểm dự kiến.
 
 Mẫu `config.json` tối thiểu cho Gemini CLI:
 

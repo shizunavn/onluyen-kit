@@ -717,9 +717,14 @@
         });
         throw Object.assign(matchFailure(lastMatchReport), { code: conflict.code });
       }
-      examSnapshot = collected;
+      const finalApiQuestions = new Map((parseQuestionsFromRawAPI() || []).map(question => [question.number, question]));
+      examSnapshot = collected.map(question => {
+        const api = finalApiQuestions.get(question.number);
+        return question.sourceId && api?.sourceId === question.sourceId && api.answerType === question.answerType
+          && api.maxScore !== undefined ? { ...question, maxScore: api.maxScore } : question;
+      });
       examSnapshotContext = finalContext;
-      return collected;
+      return examSnapshot;
     })();
     try { return await examCollection; } finally { examCollection = null; }
   }

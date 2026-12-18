@@ -7,6 +7,7 @@ const readline = require('node:readline');
 const childProcess = require('node:child_process');
 const accountVault = require('./account-vault');
 const bulkRunner = require('./bulk-runner');
+const targets = require('./submission-targets');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_CONFIG_FILE = path.join(ROOT, 'config.json');
@@ -134,6 +135,7 @@ function buildBulkArgs(options = {}) {
       argv.push('--answers', String(options.answersFile).trim());
     }
     argv.push(options.submit ? '--submit' : '--dry-run');
+    argv.push(...targets.targetArgs(options.submissionTargets));
     if (options.force) argv.push('--force');
     if (options.noPrescan) argv.push('--no-prescan');
   }
@@ -240,6 +242,7 @@ function effectiveSettings() {
     prescanConcurrency: resolved.prescanConcurrency,
     prescan: resolved.prescan,
     mode: resolved.mode,
+    submissionTargets: resolved.submissionTargets,
     apiTimeoutSec: Math.round(resolved.apiTimeoutMs / 1000)
   };
 }
@@ -402,6 +405,8 @@ async function flowSolveExam() {
     force = /^y(es)?$/i.test(forceAns);
   }
 
+  const submissionTargets = !exportPromptOnly && /^y(es)?$/i.test(await askLine('Chỉnh mốc nộp hoặc biên độ điểm cho lượt này? [y/N]: '))
+    ? await promptSubmissionTargets(settings.submissionTargets) : undefined;
   const argv = buildBulkArgs({
     urls: target.urls,
     linksFile: target.linksFile,
@@ -411,6 +416,7 @@ async function flowSolveExam() {
     exportPromptOnly,
     answersFile,
     submit,
+    submissionTargets,
     force
   });
 
@@ -578,6 +584,39 @@ async function menuAccounts() {
   }
 }
 
+function describeTarget(value, key, jitterKey) {
+  return value ? `${value[key]} (${key === 'target' ? '±' : '+'}${value[jitterKey]})` : 'TẮT';
+}
+
+async function promptSubmissionTargets(current) {
+  const next = { ...current };
+  for (const group of [
+    { key: 'time', targetKey: 'minMinutes', jitterKey: 'jitterMinutes', label: 'Phút mục tiêu', jitterLabel: 'Số phút cộng tối đa' },
+    { key: 'score', targetKey: 'target', jitterKey: 'jitter', label: 'Điểm mục tiêu', jitterLabel: 'Biên độ điểm (±)' }
+  ]) {
+    for (;;) {
+      const hint = describeTarget(next[group.key], group.targetKey, group.jitterKey);
+      const value = await askLine(`${group.label} [${hint}] (Enter để giữ, off để tắt): `);
+      if (!value) break;
+      if (value.toLowerCase() === 'off') {
+        next[group.key] = null;
+        break;
+      }
+      try {
+        const target = targets.parseTargetNumber(value, group.label);
+        const jitter = await askLine(`${group.jitterLabel} (Enter để dùng mặc định): `);
+        const override = { [group.targetKey]: target };
+        if (jitter) override[group.jitterKey] = targets.parseTargetNumber(jitter, group.jitterLabel);
+        next[group.key] = targets.resolveTargets({ [group.key]: override }, next)[group.key];
+        break;
+      } catch (error) {
+        console.log(`  ${error.message}`);
+      }
+    }
+  }
+  return next;
+}
+
 async function menuSettings() {
   while (true) {
     const s = effectiveSettings();
@@ -588,6 +627,7 @@ async function menuSettings() {
     console.log(`  [4] Tự động quét History   : ${s.prescan ? 'BẬT' : 'TẮT'}`);
     console.log(`  [5] Chế độ giải mặc định   : ${s.mode}`);
     console.log(`  [6] Timeout gọi Gemini API : ${s.apiTimeoutSec} giây`);
+    console.log(`  [7] Mốc nộp và điểm        : ${describeTarget(s.submissionTargets.time, 'minMinutes', 'jitterMinutes')} phút · ${describeTarget(s.submissionTargets.score, 'target', 'jitter')} điểm`);
     console.log('  [0] Quay lại');
 
     const choice = await askLine('Chọn mục muốn đổi: ');
@@ -636,6 +676,10 @@ async function menuSettings() {
       }
       saveRunnerConfig({ apiTimeoutSec: Math.round(sec) });
       console.log(`  Đã lưu apiTimeoutSec = ${Math.round(sec)}.`);
+    } else if (choice === '7') {
+      const submissionTargets = await promptSubmissionTargets(s.submissionTargets);
+      saveRunnerConfig({ submissionTargets });
+      console.log('  Đã lưu mốc nộp và mục tiêu điểm.');
     }
   }
 }

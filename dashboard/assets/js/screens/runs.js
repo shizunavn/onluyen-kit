@@ -1,4 +1,5 @@
 import { h } from '../components/dom.js';
+import { createSubmissionTargets } from '../components/submission-targets.js';
 
 export const meta = { id: 'runs', title: 'Lượt chạy', icon: '▤' };
 
@@ -75,6 +76,7 @@ function isErroneousLine(entry) {
 function classifyTick(text, previous) {
   if (/SKIP/i.test(text)) return 'skip';
   if (/LỖI|ERROR/i.test(text)) return 'err';
+  if (/nộp dự kiến|mốc nộp dự kiến/i.test(text)) return 'doing';
   if (/Hoàn tất|Nộp bài|Đã nộp/i.test(text)) return 'done';
   return previous === 'cho' ? 'doing' : previous;
 }
@@ -189,6 +191,10 @@ export function mount(root, ctx) {
 
   const prescanBox = h('input', { type: 'checkbox', id: 'runs-prescan' });
   prescanBox.checked = !(ctx.config && ctx.config.prescan === false);
+  let targetsEdited = false;
+  const submissionTargets = createSubmissionTargets(h, 'runs-targets', ctx.config?.submissionTargets, () => {
+    targetsEdited = true;
+  });
 
   const dryRunBox = h('input', { type: 'checkbox', id: 'runs-dryrun' });
   dryRunBox.checked = true;
@@ -1258,6 +1264,7 @@ export function mount(root, ctx) {
           h('span', { text: 'Chạy thử (dry-run) — điền nhưng không nộp bài' }),
         ),
       ),
+      submissionTargets.element,
       h(
         'div',
         { class: 'screen-runs__gate' },
@@ -1331,6 +1338,11 @@ export function mount(root, ctx) {
       setFormError(`Không thể nộp bài thật: chưa gõ đúng chữ ${REQUIRED_TEXT}.`);
       return;
     }
+    const planned = submissionTargets.read();
+    if (planned.error) {
+      setFormError(planned.error);
+      return;
+    }
 
     const body = {
       accounts: accountIds,
@@ -1340,6 +1352,7 @@ export function mount(root, ctx) {
       dryRun: dryRunBox.checked,
       submit,
     };
+    if (targetsEdited) body.submissionTargets = planned.value;
     if (submit) body.confirm = REQUIRED_TEXT;
 
     starting = true;
@@ -1390,6 +1403,10 @@ export function mount(root, ctx) {
   if (feed && typeof feed.subscribe === 'function') {
     unsubscribe = feed.subscribe(scheduleLive);
   }
+
+  api.apiGet('/api/config').then(({ config }) => {
+    if (alive && !targetsEdited) submissionTargets.set(config?.submissionTargets);
+  }).catch(() => {});
 
   api
     .apiGet('/api/runs')
