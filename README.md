@@ -118,7 +118,7 @@ node cli/bulk-runner.js --links bulk-tests.txt --answers answers.json --dry-run 
 | `--mode <api\|prompt\|ask>` | `ask` | Chế độ giải khi thiếu đáp án: `api`, `prompt`, hoặc `ask` (có viết tắt `--api`, `--prompt`). |
 | `--export-prompt-only` | Tắt | Xuất file prompt và sao chép clipboard rồi thoát, không chờ dán JSON. |
 | `--scan-only` / `--no-prescan` | Bật quét trước | Quét song song để gom đáp án History từ tài khoản đã làm sẵn; `--scan-only` chỉ kiểm tra trạng thái. |
-| `--concurrency <N>` (`-j`) | `2` (hoặc `config.json`) | Số tài khoản chạy song song (tối đa `8`), dùng chung trình duyệt và cache đáp án. |
+| `--concurrency <N>` (`-j`) | `2` (hoặc `config.json`) | Số slot xử lý đồng thời (tối đa `8`), dùng chung trình duyệt và cache đáp án. Tài khoản đang chờ đến mốc nộp bài nhả slot để tài khoản khác vào làm ngay. |
 | `--config <file>` | `config.json` | File cấu hình runner, gồm `submissionTargets` để lưu mặc định cho mốc nộp và mục tiêu điểm. Xem `config.example.json`. |
 | `--api-timeout <sec>` | `90` | Timeout (giây) cho mỗi request Gemini API. |
 | `--answers <files>` | (trống) | File JSON đáp án có sẵn (nhiều file cách nhau bằng dấu phẩy). |

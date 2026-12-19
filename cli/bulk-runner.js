@@ -376,6 +376,38 @@ async function runWithConcurrency(items, limit, workerFn) {
   return results;
 }
 
+// Bounds simultaneous browser work. A task can release its slot while waiting
+// for an exam submission window, so idle accounts never block other accounts.
+function createWorkGate(limit) {
+  const max = Math.max(1, Number(limit) || 1);
+  const queue = [];
+  let active = 0;
+  const makeRelease = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active--;
+      while (active < max && queue.length) {
+        const grant = queue.shift();
+        active++;
+        grant();
+      }
+    };
+  };
+  return {
+    acquire() {
+      if (active < max) {
+        active++;
+        return Promise.resolve(makeRelease());
+      }
+      return new Promise(resolve => {
+        queue.push(() => resolve(makeRelease()));
+      });
+    }
+  };
+}
+
 function createSolveCoordinator() {
   const queues = new Map();
   return {
@@ -2373,6 +2405,7 @@ async function processTest(page, url, context) {
         && await page.evaluate(() => [...document.querySelectorAll('button, a')].some(node =>
           /^nộp\s*bài$/i.test(node.innerText?.trim()) && node.getClientRects().length > 0)).catch(() => false);
       if (Date.now() < timePlan.selectedAt) log('  Đang chờ đến mốc nộp dự kiến.');
+      await context.releaseWork?.();
       if (!await targets.waitToSubmit(page, timePlan, stillActive)) {
         const reason = 'Đề đã hết hạn hoặc không còn ở màn hình nộp bài.';
         log(`  SKIP: ${reason}`);
@@ -2559,6 +2592,13 @@ async function runAccountSession(options) {
   try {
     for (let index = 0; index < options.links.length; index++) {
       context.index = index + 1;
+      let releaseSlot = options.workGate ? await options.workGate.acquire() : null;
+      context.releaseWork = async () => {
+        if (!releaseSlot) return;
+        const release = releaseSlot;
+        releaseSlot = null;
+        release();
+      };
       try {
         const res = await processTest(page, options.links[index], context);
         if (res.reason === 'prompt-exported') {
@@ -2571,8 +2611,11 @@ async function runAccountSession(options) {
         if (error.report) exportMatchReport(error.report);
         if (/đăng nhập/i.test(error.message)) loginError = error.message;
         results.push({ url: options.links[index], ok: false, error: error.message, finalUrl: page.url() });
+      } finally {
+        await context.releaseWork();
       }
     }
+    context.releaseWork = null;
   } finally {
     if (browserContext) await browserContext.close().catch(() => {});
     if (ownBrowser) await ownBrowser.close().catch(() => {});
@@ -2703,12 +2746,13 @@ async function main() {
       const solveCoordinator = createSolveCoordinator();
       const stdinCoordinator = createSolveCoordinator();
       const effectiveConcurrency = effectiveBatchConcurrency(args, batchAccounts.length);
-      const concurrent = effectiveConcurrency > 1;
-      if (concurrent) {
-        console.log(`\n[Pipeline] Chạy song song ${batchAccounts.length} tài khoản (${effectiveConcurrency} luồng, chung trình duyệt & lock giải đề)...`);
+      const parallelAccounts = batchAccounts.length > 1;
+      const workGate = parallelAccounts ? createWorkGate(effectiveConcurrency) : null;
+      if (parallelAccounts) {
+        console.log(`\n[Pipeline] Chạy song song ${batchAccounts.length} tài khoản (${effectiveConcurrency} slot xử lý đồng thời; chờ nộp không giữ slot), chung trình duyệt & lock giải đề...`);
       }
 
-      const sessionLists = await runWithConcurrency(batchAccounts, effectiveConcurrency, async (credentials, i) => {
+      const sessionLists = await Promise.all(batchAccounts.map(async (credentials, i) => {
         const key = credentials.username.toLowerCase();
         const existingSession = scanReport.sessionsByAccount.get(key) || null;
         if (existingSession) scanReport.sessionsByAccount.delete(key);
@@ -2719,13 +2763,14 @@ async function main() {
           models,
           credentials,
           fromVault: true,
-          deferVaultUpdate: concurrent,
+          deferVaultUpdate: parallelAccounts,
           vaultFile: args.vaultFile,
           sharedBrowser,
           existingSession,
           solveCoordinator,
           stdinCoordinator,
-          concurrent,
+          workGate,
+          concurrent: parallelAccounts,
           preScanStatus: scanReport.statusByAccount.get(key) || null,
           exportedPromptTests,
           executablePath,
@@ -2745,9 +2790,9 @@ async function main() {
         });
         const doneCount = sessionResults.filter(result => result.ok && !result.skipped).length;
         const skipCount = sessionResults.filter(result => result.skipped).length;
-        console.log(`${concurrent ? `[${credentials.label || credentials.username}] ` : ''}Hoàn tất ${doneCount}/${sessionResults.length} bài${skipCount ? ` (${skipCount} bỏ qua)` : ''}.`);
+        console.log(`${parallelAccounts ? `[${credentials.label || credentials.username}] ` : ''}Hoàn tất ${doneCount}/${sessionResults.length} bài${skipCount ? ` (${skipCount} bỏ qua)` : ''}.`);
         return sessionResults;
-      });
+      }));
 
       for (const sessionResults of sessionLists) {
         allResults.push(...sessionResults);
@@ -2817,6 +2862,7 @@ module.exports = {
   loadRunnerConfig,
   resolveRunnerOptions,
   runWithConcurrency,
+  createWorkGate,
   createSolveCoordinator,
   effectiveBatchConcurrency,
   sameUrlPath,

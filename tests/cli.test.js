@@ -17,6 +17,7 @@ const {
   loadRunnerConfig,
   resolveRunnerOptions,
   runWithConcurrency,
+  createWorkGate,
   createSolveCoordinator,
   effectiveBatchConcurrency,
   sameUrlPath,
@@ -892,6 +893,31 @@ assert.throws(
     return id;
   })));
   assert.equal(lockOverlap, 0, 'createSolveCoordinator phải khóa tuần tự cho cùng testId');
+
+  const workGate = createWorkGate(1);
+  const releaseGateSlot = await workGate.acquire();
+  let waitAcquired = false;
+  const waitingSlot = workGate.acquire().then(release => {
+    waitAcquired = true;
+    release();
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(waitAcquired, false, 'workGate phải chặn task khi hết slot');
+  releaseGateSlot();
+  releaseGateSlot();
+  await waitingSlot;
+  assert.equal(waitAcquired, true, 'task chờ phải nhận slot ngay khi slot được nhả');
+  const heldSlot = await workGate.acquire();
+  let thirdAcquired = false;
+  const thirdSlot = workGate.acquire().then(release => {
+    thirdAcquired = true;
+    release();
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(thirdAcquired, false, 'nhả slot hai lần không được mở thêm slot');
+  heldSlot();
+  await thirdSlot;
+  assert.equal(thirdAcquired, true);
 
   assert.equal(effectiveBatchConcurrency({ mode: 'prompt', concurrency: 3 }, 5), 3);
   assert.equal(effectiveBatchConcurrency({ mode: 'ask', concurrency: 3 }, 5), 3);
