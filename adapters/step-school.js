@@ -168,7 +168,13 @@
               || String.fromCharCode(97 + rowIndex);
             const optionText = row.querySelector('.option-text');
             const sourceEl = optionText?.querySelector('.fadein') || optionText;
-            return { label, text: extract.text(sourceEl), math_content: extract.metadata(sourceEl) };
+            return {
+              label,
+              text: extract.text(sourceEl),
+              math_content: extract.metadata(sourceEl),
+              idOption: row.dataset.idOption,
+              images: domUtils.choiceImages(row)
+            };
           });
         const shortInput = rootEl.querySelector('.answer-input input[type="text"], input.can-resize-second');
         const answerType = trueFalseChoices.length ? 'TF' : shortInput ? 'SHORT' : 'MCQ';
@@ -180,7 +186,10 @@
           prompt,
           ...choices.map(choice => `${choice.label}${answerType === 'TF' ? ')' : '.'} ${choice.text}`)
         ].join('\n'));
-        const images = domUtils.imagesFromRoot(rootEl);
+        const images = domUtils.uniqueImages([
+          ...domUtils.imagesFromRoot(rootEl),
+          ...choices.flatMap(choice => choice.images || [])
+        ]);
         const audios = domUtils.audiosFromRoot(rootEl);
         return {
           number,

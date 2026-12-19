@@ -262,6 +262,45 @@ assert.deepEqual(validateAndEnrichAnswers(
   math_content: { version: 1, question: shortQuestions[0].math_content.question },
   noi_dung_cau_hoi: 'Có bao nhiêu mệnh đề sai?'
 }]);
+const fillBlankQuestions = parseApiQuestions([{
+  dataStandard: {
+    stepIndex: 22,
+    numberQuestion: 13404703,
+    typeAnswer: 5,
+    template: 23,
+    languagesData: { vi: {
+      content: '<div class="title">Điền đáp án thích hợp vào ô trống.</div><div class="answer-input"><input class="can-resize-second" type="text"></div>',
+      options: [{ idOption: 0 }]
+    } }
+  }
+}]);
+assert.equal(fillBlankQuestions[0].answerType, 'SHORT');
+assert.equal(fillBlankQuestions[0].choices.length, 0);
+assert.match(buildPrompt(fillBlankQuestions), /Loại câu hỏi: Trả lời ngắn/);
+const tfImageData = 'data:image/webp;base64,UklGRpYcAABXRUJQVlA4';
+const tfImageQuestions = parseApiQuestions([{
+  dataStandard: {
+    stepIndex: 0,
+    numberQuestion: 13404703,
+    typeAnswer: 1,
+    languagesData: { vi: {
+      content: '<p>Chọn Đúng hoặc Sai cho từng nhận định.</p>',
+      options: [
+        { idOption: 0, content: 'Nhận định thứ nhất.' },
+        { idOption: 1, content: 'Nhận định thứ hai.' },
+        { idOption: 2, content: `Sự hình thành liên kết:<br><img src="${tfImageData}">` },
+        { idOption: 3, content: 'Nhận định thứ tư.' }
+      ]
+    } }
+  }
+}]);
+assert.equal(tfImageQuestions[0].answerType, 'TF');
+assert.equal(tfImageQuestions[0].choices[2].idOption, 2);
+assert.deepEqual(tfImageQuestions[0].choices[2].images.map(image => image.src), [tfImageData]);
+assert.deepEqual(tfImageQuestions[0].images.map(image => image.src), [tfImageData]);
+const tfImagePrompt = buildPrompt(tfImageQuestions);
+assert.match(tfImagePrompt, /id_dap_an: 2/);
+assert.match(tfImagePrompt, /Onluyen-Prompt\/cau-01-anh-01\.webp — phương án c/);
 
 const shuffledByPrompt = matchBankAnswers([{ ...questions[0], number: 7, sourceId: null }], [{
   cau: 1,

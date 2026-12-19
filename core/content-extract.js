@@ -1184,11 +1184,15 @@
     const localized = localizedQuestionData(question);
     const promptSource = localized.content || localized.question || question.content || question.question || question.contentHtml || '';
     const prompt = text(promptSource);
-    const optionSource = Array.isArray(localized.options) && localized.options.length
-      ? localized.options
-      : Array.isArray(question.options) ? question.options : [];
-    const isTrueFalse = Number(question.typeAnswer) === 1;
-    const isShortAnswer = Number(question.typeAnswer) === 2;
+    // typeAnswer 5 (template 23) is the fill-in/short-answer type; its payload
+    // carries a single placeholder option with no content.
+    const typeAnswerNumber = Number(question.typeAnswer);
+    const isTrueFalse = typeAnswerNumber === 1;
+    const isShortAnswer = typeAnswerNumber === 2 || typeAnswerNumber === 5;
+    const optionSource = isShortAnswer ? []
+      : Array.isArray(localized.options) && localized.options.length
+        ? localized.options
+        : Array.isArray(question.options) ? question.options : [];
     const choices = optionSource.map((option, optionIndex) => {
       option = option || {};
       const localizedOption = localizedQuestionData({ ...option, currentLang: question.currentLang || question.currentLanguage || 'vi' });

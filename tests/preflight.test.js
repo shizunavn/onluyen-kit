@@ -208,6 +208,13 @@ async function installApiDelivery(page) {
       assert.deepEqual(await delivery.evaluate(()=>[__navigation,__clicks,__submits]),[2,0,0], 'Compatible late API sources require no second scan or answer clicks');
       const promptBefore = await send(delivery,{action:'OL_GET_AI_PROMPT'});
       const token = promptBefore.prompt.match(/snapshot_id: ([a-f0-9]+)/)[1];
+      // Let the delayed renderer payload land before delivering ID enrichment;
+      // otherwise the stale timer's larger sequence could overwrite it later.
+      await delivery.waitForFunction(() => {
+        const questions = __ONLUYEN_RAW_DATA__?.questions;
+        return questions?.length === 2
+          && !questions[0].dataStandard.languagesData.vi.options[0].idOption;
+      }, { timeout: 10000 });
       await delivery.evaluate(()=>__deliverApi({renderer:true,ids:true}));
       await delivery.waitForFunction(()=>__ONLUYEN_RAW_DATA__?.questions[0].dataStandard.languagesData.vi.options[0].idOption==='1-0');
       const promptAfter = await send(delivery,{action:'OL_GET_AI_PROMPT'});

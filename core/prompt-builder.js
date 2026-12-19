@@ -86,7 +86,9 @@
       '   ]}',
       '   (Hoặc trả mảng JSON [...] trực tiếp, giữ đúng trường "cau", "id" nếu có, "loai" và "dap_an".)',
       '3. Nếu phương án có ghi "id_dap_an" hoặc "anh_dap_an" (lựa chọn bằng hình ảnh), hãy giữ kèm "id_dap_an" hoặc chỉ trả chữ cái "dap_an" theo đúng đề này; không cần chép chuỗi base64 dài.',
-      '3b. Tùy chọn độ khó (chỉ khi được yêu cầu): thêm "do_kho" là số nguyên 0-4 cho câu MCQ/TF/SHORT (0=rất dễ, 1=dễ, 2=trung bình, 3=khó, 4=rất khó) và "ly_do" ngắn tùy chọn. Không cần độ khó cho ESSAY. Ví dụ: {"cau": 1, "id": "123456", "loai": "MCQ", "dap_an": "A", "do_kho": 3}. Nếu dùng thang khác 0-4 phải ghi kèm "thang_do_kho": <số mức tối đa>.',
+      ...(options.includeDifficulty ? [
+        '3b. BẮT BUỘC kèm "do_kho" cho từng câu MCQ/TF/SHORT: số nguyên 0-4 (0=rất dễ, 1=dễ, 2=trung bình, 3=khó, 4=rất khó) và "ly_do" ngắn tùy chọn. Không cần "do_kho" cho câu ESSAY. Ví dụ: {"cau": 1, "id": "123456", "loai": "MCQ", "dap_an": "A", "do_kho": 3}. Nếu dùng thang khác 0-4 phải ghi kèm "thang_do_kho": <số mức tối đa>.'
+      ] : []),
       '4. Với câu Trả lời ngắn (SHORT), giữ nguyên dấu phẩy, dấu trừ hoặc ký hiệu cần nhập.',
       '5. Với câu Tự luận / Nhập văn bản (ESSAY), trả về nội dung bài làm đầy đủ dạng chuỗi trong "dap_an" (nếu đề có các ý a, b, c, d bên trong thì ghi rõ từng ý và giải thích ngắn gọn nếu cần).',
       '',

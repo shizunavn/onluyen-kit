@@ -729,7 +729,7 @@ function trueFalseRow(key, text, token) {
           <div class="question-name"><div class="fadein"><p>Đánh giá từng nhận định sau.</p></div></div>
           ${trueFalseRow('a', 'Nhận định thứ nhất.', 'a1')}
           ${trueFalseRow('b', 'Bạn K và bạn T đã sử dụng hiệu quả hình thức phân phối là quảng cáo trực tiếp tại địa điểm bán và kết nối thông qua mạng xã hội.', '6aa4df012c18f20a8af87a971')}
-          ${trueFalseRow('c', 'Nhận định thứ ba.', 'c1')}
+          ${trueFalseRow('c', 'Nhận định thứ ba. <img src="data:image/webp;base64,UklGRg==">', 'c1')}
           ${trueFalseRow('d', 'Nhận định thứ tư.', 'd1')}
           <div class="submit-bar"><button type="button">TRẢ LỜI</button></div>
         </div>
@@ -747,9 +747,12 @@ function trueFalseRow(key, text, token) {
     assert.equal(exam.questions[0].answerType, 'TF');
     assert.deepEqual(exam.questions[0].choices.map(choice => choice.label), ['a', 'b', 'c', 'd']);
     assert.equal(exam.questions[0].choices[1].text, 'Bạn K và bạn T đã sử dụng hiệu quả hình thức phân phối là quảng cáo trực tiếp tại địa điểm bán và kết nối thông qua mạng xã hội.');
+    assert.deepEqual(exam.questions[0].choices[2].images.map(image => image.src), ['data:image/webp;base64,UklGRg==']);
+    assert.deepEqual(exam.questions[0].images.map(image => image.src), ['data:image/webp;base64,UklGRg==']);
     const tfPrompt = await send(tfPage, { action: 'OL_GET_AI_PROMPT' });
     assert.match(tfPrompt.prompt, /Loại câu hỏi: Đúng\/Sai cho từng ý\./);
     assert.match(tfPrompt.prompt, /b\) Bạn K và bạn T/);
+    assert.match(tfPrompt.prompt, /Onluyen-Prompt\/cau-01-anh-01\.webp — phương án c/);
 
     const loadedTf = await send(tfPage, {
       action: 'OL_LOAD_DATABASE',

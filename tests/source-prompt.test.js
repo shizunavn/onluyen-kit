@@ -91,6 +91,10 @@ assert.match(audioBuilt.prompt, /https:\/\/mathplay\.onluyen\.vn\/English\/unit%
 assert.match(audioBuilt.prompt, /cau-01-audio-02\.ogg/);
 assert.equal(audioBuilt.audios.length, 5);
 assert.match(cli.buildPrompt(audioQuestions), /https:\/\/cdn\.example\/b\.mp3/);
+assert.doesNotMatch(audioBuilt.prompt, /chỉ khi được yêu cầu/i);
+assert.doesNotMatch(cli.buildPrompt(audioQuestions), /"do_kho"/);
+const difficultyPrompt = cli.buildPrompt(audioQuestions, null, { includeDifficulty: true });
+assert.match(difficultyPrompt, /BẮT BUỘC kèm "do_kho"/);
 assert.equal(antennaQuestions[0].audios.length, 0);
 
 const degreeHtml = fs.readFileSync(path.join(__dirname, 'fixtures/triangle-degrees-question.html'), 'utf8');

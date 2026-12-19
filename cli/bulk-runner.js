@@ -552,11 +552,12 @@ function parseApiQuestions(rawItems) {
   return contentExtract.parseApiQuestions(rawItems);
 }
 
-function buildPrompt(questions, preparedSnapshot = null) {
+function buildPrompt(questions, preparedSnapshot = null, options = {}) {
   const snapshot = preparedSnapshot || { id: crypto.randomUUID(), signature: math.signature(questions), questions };
   promptSnapshots.set(questions, snapshot);
   return promptBuilder.buildAIPrompt(questions, snapshot.id, {
     includeFilenames: false,
+    includeDifficulty: Boolean(options.includeDifficulty),
     versions: { cliVersion: require('../package.json').version }
   }).prompt;
 }
@@ -2226,7 +2227,7 @@ async function processTest(page, url, context) {
       }));
 
       if (solveMode === 'prompt') {
-        const prompt = buildPrompt(bank.missing, snapshot);
+        const prompt = buildPrompt(bank.missing, snapshot, { includeDifficulty: Boolean(context.submissionTargets?.score) });
         const promptInfo = exportPromptForExternalAI(prompt, testId, bank.missing);
         const imageExport = await exportPromptImages(testId, bank.missing, { page });
         const audioExport = await exportPromptAudios(testId, bank.missing, { page });
@@ -2279,7 +2280,7 @@ async function processTest(page, url, context) {
         }
         if (!context.apiKeys.length) throw new Error(`Thiếu đáp án cho ${bank.missing.length} câu và chưa có Gemini API key.`);
         log(`  Answer bank khớp ${bank.matched.length}/${questions.length}; gửi ${bank.missing.length} câu còn lại cho Gemini...`);
-        const prompt = buildPrompt(bank.missing, snapshot);
+        const prompt = buildPrompt(bank.missing, snapshot, { includeDifficulty: Boolean(context.submissionTargets?.score) });
         const parts = math.splitPrompt(prompt);
         const solvedAnswers = [];
         for (let partIndex = 0; partIndex < parts.length; partIndex++) {
