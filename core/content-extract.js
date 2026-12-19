@@ -129,7 +129,8 @@
     le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠',
     minus: '−', plusmn: '±', times: '×', divide: '÷',
     cup: '∪', cap: '∩', infin: '∞', isin: '∈', notin: '∉',
-    radic: '√', deg: '°', micro: 'μ', ohm: 'Ω', middot: '·'
+    radic: '√', deg: '°', micro: 'μ', ohm: 'Ω', middot: '·',
+    equiv: '≡', sigma: 'σ', pi: 'π', Sigma: 'Σ', Pi: 'Π'
   };
 
   const decode = s => String(s).replace(/&(#x[\da-f]+|#\d+|[A-Za-z]+);/gi, (all, code) => {
@@ -137,7 +138,7 @@
       const n = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
       return n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
     }
-    return entities[code.toLowerCase()] || all;
+    return entities[code] || entities[code.toLowerCase()] || all;
   });
 
   const NOOP_ZERO_COMMANDS = new Set([
