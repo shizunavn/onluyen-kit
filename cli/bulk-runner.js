@@ -1701,14 +1701,22 @@ async function submitTest(page) {
       await sleep(250);
     }
 
-    try {
-      await page.waitForFunction(initialPath => (location.pathname !== initialPath && /\/history(?:\/|$)/i.test(location.pathname))
-        || !!document.querySelector('[id^="ans-student-"]')
-        || /kết quả|điểm số|bài tập đã được hoàn thành|nộp bài thành công|bài làm đang được chấm điểm/i.test(document.body.innerText), { timeout: 30000 }, startPath);
-    } catch (_error) {
-      throw new Error('Đã bấm Nộp bài nhưng chưa thấy trang Kết quả xác nhận.');
+    const deadline = Date.now() + 30000;
+    let confirmed = false;
+    while (Date.now() < deadline) {
+      try {
+        confirmed = await page.evaluate(initialPath => (location.pathname !== initialPath && /\/history(?:\/|$)/i.test(location.pathname))
+          || !!document.querySelector('[id^="ans-student-"]')
+          || /kết quả|điểm số|bài tập đã được hoàn thành|nộp bài thành công|bài làm đang được chấm điểm/i.test(document.body?.innerText || ''), startPath);
+      } catch (_navigationInProgress) {
+        // A full-page navigation destroys the execution context; retry once
+        // the new document is ready instead of treating it as a failure.
+        confirmed = false;
+      }
+      if (confirmed) return submittedAt;
+      await sleep(250);
     }
-    return submittedAt;
+    throw new Error('Đã bấm Nộp bài nhưng chưa thấy trang Kết quả xác nhận.');
   } finally {
     page.off('dialog', dialogHandler);
   }

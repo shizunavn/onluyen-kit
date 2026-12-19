@@ -406,6 +406,18 @@ assert.throws(
       ].join(''));
       return;
     }
+    if (request.url.startsWith('/school/test/nav-submit')) {
+      response.end([
+        '<button id="open-submit">Nộp Bài</button>',
+        '<script>document.getElementById("open-submit").addEventListener("click", () => {',
+        '  const dialog = document.createElement("div");',
+        '  dialog.innerHTML = \'<button class="btn-submit">Nộp bài</button>\';',
+        '  document.body.appendChild(dialog);',
+        '  dialog.querySelector(".btn-submit").addEventListener("click", () => { location.href = "/school/test/history/test-1"; });',
+        '});</script>'
+      ].join(''));
+      return;
+    }
     response.end('<main id="home">Đã đăng nhập</main>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -569,6 +581,10 @@ assert.throws(
     });
     await submitTest(page);
     assert.deepEqual(await inspectTestStatus(page), { completed: true, score: null, gradingPending: true });
+
+    await page.goto(`http://127.0.0.1:${port}/school/test/nav-submit`);
+    assert.ok(await submitTest(page), 'submitTest phải chờ được trang kết quả khi nộp bài gây full-page navigation');
+    assert.match(page.url(), /\/school\/test\/history\/test-1$/);
 
     await page.setContent(`
       <div class="answer-sheet"><div class="option">1</div><div class="option">2</div></div>
