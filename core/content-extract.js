@@ -141,6 +141,33 @@
     return entities[code] || entities[code.toLowerCase()] || all;
   });
 
+  // Older caches split a named HTML entity like "&pi;" into a text segment
+  // ending in "&" plus a plain segment "pi;". Rejoin that artifact so cached
+  // snapshots canonicalize like fresh sources.
+  function rejoinSplitEntities(segments) {
+    const out = [];
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index];
+      const next = segments[index + 1];
+      const match = segment?.format === 'text' && typeof segment.raw === 'string' && /&[A-Za-z]*$/.test(segment.raw)
+        ? String(next?.raw || '').match(/^([A-Za-z][A-Za-z0-9]*);$/)
+        : null;
+      if (next?.format === 'plain' && match && decode(`&${match[1]};`) !== `&${match[1]};`) {
+        let raw = segment.raw + next.raw;
+        let following = index + 2;
+        while (segments[following]?.format === 'text') {
+          raw += segments[following].raw;
+          following++;
+        }
+        out.push({ ...segment, raw });
+        index = following - 1;
+        continue;
+      }
+      out.push(segment);
+    }
+    return out;
+  }
+
   const NOOP_ZERO_COMMANDS = new Set([
     'middle', 'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr',
     'limits', 'nolimits', 'quad', 'qquad', 'space', 'enspace', 'thinspace', 'medspace', 'thickspace',
@@ -859,7 +886,7 @@
         if (input.version !== 1) fail('Phiên bản math_content chưa hỗ trợ');
         const error = input.error || (input.status && input.status !== 'ok' ? { status: input.status, reason: input.reason } : null);
         if (error && !['unsupported', 'incomplete'].includes(error.status)) fail('Trạng thái math_content không hợp lệ');
-        return { ...input, ...(error ? { error } : {}), status: 'ok', version: 1, segments: input.segments.map(s => ({ ...s })) };
+        return { ...input, ...(error ? { error } : {}), status: 'ok', version: 1, segments: rejoinSplitEntities(input.segments.map(s => ({ ...s }))) };
       }
       if (input && typeof input === 'object' && typeof input.outerHTML !== 'string') fail('Đối tượng nội dung công thức không hợp lệ');
       source = input?.outerHTML ?? String(input ?? '');
@@ -971,7 +998,7 @@
       } else {
         splitPlain(source, segments);
       }
-      return { status: 'ok', version: 1, segments };
+      return { status: 'ok', version: 1, segments: rejoinSplitEntities(segments) };
     } catch (e) {
       return { status: e.status || 'unsupported', reason: e.message, version: 1, segments, source };
     }

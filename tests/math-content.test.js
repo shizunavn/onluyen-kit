@@ -69,6 +69,14 @@ cases.equal.push(['&emsp;I&rsquo;ll do that.', 'I’ll do that.']);
 cases.equal.push(['N&equiv;N', 'N≡N']);
 cases.equal.push(['Liên kết &sigma; và &pi;', 'Liên kết σ và π']);
 cases.equal.push(['Liên kết &Sigma; và &Pi;', 'Liên kết Σ và Π']);
+cases.equal.push([
+  { version: 1, segments: [
+    { format: 'text', raw: 'Liên kết &' },
+    { format: 'plain', raw: 'pi;' },
+    { format: 'text', raw: ' mà nguyên tử tạo thành.' }
+  ] },
+  { version: 1, segments: [{ format: 'text', raw: 'Liên kết &pi; mà nguyên tử tạo thành.' }] }
+]);
 cases.different.push(['c-a-d-b-e', 'c-a-b-d-e']);
 cases.equal.push(['${\\rm GB}$', '$\\mathrm{GB}$']);
 cases.equal.push(['$50{\\rm GB}$', '<math><mn>50</mn><mi mathvariant="normal">GB</mi></math>']);
