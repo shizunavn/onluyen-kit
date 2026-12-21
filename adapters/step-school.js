@@ -255,6 +255,23 @@
     }));
   }
 
+  function choiceMatchesLive(expected, current, unique) {
+    if (expected == null || current == null) return false;
+    const saved = expected.math_content || expected.text;
+    const live = current.math_content || current.text;
+    if (matcher.sourceFingerprint(saved) === matcher.sourceFingerprint(live)) return true;
+    const soft = matcher.softCompare(saved, live);
+    if (soft.status === 'equal') return true;
+    // Exact raw source match (for unsupported syntax).
+    if (extract.exactSourceMatch(saved, live)) return true;
+    // Only trust label/ID identity when the saved syntax cannot be parsed at all:
+    // when it can be parsed and differs, the content really changed.
+    if (soft.status === 'unsupported' || soft.status === 'incomplete') {
+      return unique ? true : String(expected.label || '').toUpperCase() === String(current.label || '').toUpperCase();
+    }
+    return false;
+  }
+
   function verifiedLiveMcqChoice(choices, answerEntry, validation) {
     const mapping = validation?.mappings?.find(item => item.question.number === answerEntry.q);
     if (!mapping?.choice) return null;
@@ -263,8 +280,7 @@
       && (expected.idOption == null || choice.idOption == null
         || mathplay.mathPlayChoiceId(choice.element) === String(expected.idOption)
         || String(choice.idOption) === String(expected.idOption))
-      && matcher.sourceFingerprint(choice.math_content || choice.text)
-        === matcher.sourceFingerprint(expected.math_content || expected.text));
+      && choiceMatchesLive(expected, choice, false));
     return matchesList.length === 1 ? matchesList[0] : null;
   }
 
@@ -290,28 +306,37 @@
     return domUtils.truthValue(label?.innerText || input?.closest('div, label')?.innerText);
   }
 
+  function trueFalseRowState(row, index = 0) {
+    const sourceEl = row.querySelector('.option-text .fadein') || row.querySelector('.option-text');
+    return {
+      row,
+      label: domUtils.normalizeSubQuestionKey(row.querySelector('.option-char')?.innerText, index),
+      math_content: sourceEl ? extract.metadata(sourceEl) : null,
+      text: sourceEl ? extract.text(sourceEl) : '',
+      images: domUtils.choiceImages(row)
+    };
+  }
+
   function trueFalseAnswerPlan(rootEl, answerEntry, qNum) {
-    const rows = getTrueFalseRows(rootEl);
-    const rowsByKey = new Map(rows.map((row, index) => [
-      domUtils.normalizeSubQuestionKey(row.querySelector('.option-char')?.innerText, index),
-      row
-    ]));
+    const rows = getTrueFalseRows(rootEl).map((row, index) => trueFalseRowState(row, index));
     const entries = Object.entries(answerEntry.answer || {});
     if (!entries.length || entries.length !== rows.length) throw new Error(`Câu ${qNum}: thiếu nội dung các ý Đúng/Sai.`);
     const planned = [], used = new Set();
     for (let index = 0; index < entries.length; index++) {
       const [key, value] = entries[index];
       const saved = answerEntry.statementContents?.[key] || answerEntry.choiceTexts?.[key];
-      const row = rowsByKey.get(domUtils.normalizeSubQuestionKey(key, index));
-      const current = row && extract.metadata(row.querySelector('.option-text .fadein') || row.querySelector('.option-text'));
-      const candidates = row && (!saved || matcher.sourceFingerprint(saved) === matcher.sourceFingerprint(current)) ? [row] : [];
-      if (candidates.length !== 1 || !candidates[0] || used.has(candidates[0])) {
+      const expected = domUtils.truthValue(value);
+      const radioOf = row => [...row.querySelectorAll('input[type="radio"]')]
+        .find(input => trueFalseRadioValue(input, row) === expected);
+      const candidates = rows.filter(item => item.label === domUtils.normalizeSubQuestionKey(key, index)
+        && !used.has(item.row)
+        && (!saved || choiceMatchesLive({ label: key, math_content: saved }, item, true)));
+      if (candidates.length !== 1 || expected === null) {
         throw new Error(`Câu ${qNum}, ý ${key}: không khớp duy nhất công thức Đúng/Sai.`);
       }
-      const expected = domUtils.truthValue(value);
-      const radio = [...candidates[0].querySelectorAll('input[type="radio"]')].find(input => trueFalseRadioValue(input, candidates[0]) === expected);
-      if (expected === null || !radio) throw new Error(`Câu ${qNum}, ý ${key}: thiếu lựa chọn Đúng/Sai.`);
-      used.add(candidates[0]);
+      const radio = radioOf(candidates[0].row);
+      if (!radio) throw new Error(`Câu ${qNum}, ý ${key}: thiếu lựa chọn Đúng/Sai.`);
+      used.add(candidates[0].row);
       planned.push(radio);
     }
     return planned;
@@ -585,7 +610,7 @@
   async function confirmBlankQuestion(i, total, ctx) {
     const rootEl = getCurrentQuestionRoot();
     if (!questionAppearsUnanswered(rootEl)) {
-      throw new Error(`Câu ${i}: câu đã có đáp án được lưu trên trang nhưng không xác minh được cách xóa bằng giao diện; không thể bỏ trống câu này.`);
+      throw Object.assign(new Error(`Câu ${i}: câu đã có đáp án được lưu trên trang nhưng không xác minh được cách xóa bằng giao diện; không thể bỏ trống câu này.`), { code: 'BLANK_NOT_EMPTY', phase: 'fill' });
     }
     if (i >= total) {
       ctx.debugLogger.log(`câu ${i}: bỏ trống (câu cuối, chưa có đáp án)`);
@@ -738,10 +763,12 @@
     optionAnswerText,
     currentMcqChoices,
     verifiedLiveMcqChoice,
+    choiceMatchesLive,
     getTrueFalseRows,
     trueFalseAnswerPlan,
     recordedAnswerMatches,
     questionAppearsUnanswered,
+    confirmBlankQuestion,
     findAnswerButton,
     findSkipButton,
     findCompletionButton,

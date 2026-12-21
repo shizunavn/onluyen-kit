@@ -160,15 +160,18 @@ const contradictionVal = math.validateExam([physQuestion], [{
 assert.equal(contradictionVal.ok, false);
 assert.equal(contradictionVal.issues[0].code, 'ID_CONFLICT');
 
-// 4. Shuffled Safe Similarity fallback (no snapshot, unsupported syntax)
+// 4. Token similarity is diagnostic-only by default (never guess a choice from
+// fuzzy resemblance); it only resolves when a caller explicitly opts in.
 const simChoices = [
   { label: 'A', text: '<math><menclose notation="circle"><mi>alpha</mi><mo>+</mo><mi>beta</mi><mo>+</mo><mn>5</mn></menclose></math>' },
   { label: 'B', text: '<math><menclose notation="circle"><mi>gamma</mi><mo>+</mo><mi>delta</mi><mo>+</mo><mn>9</mn></menclose></math>' }
 ];
 const simMatch = matcher.verifyChoice(simChoices, 'alpha + beta + 5', null, null, { snapshotValid: false });
-assert.equal(simMatch.status, 'equal');
-assert.equal(simMatch.choice, simChoices[0]);
-assert.equal(simMatch.code, 'FUZZY_MATCH');
+assert.notEqual(simMatch.status, 'equal', 'Fuzzy-only resemblance must not select a choice by default');
+const simOptIn = matcher.verifyChoice(simChoices, 'alpha + beta + 5', null, null, { snapshotValid: false, allowSimilarityFallback: true });
+assert.equal(simOptIn.status, 'equal');
+assert.equal(simOptIn.choice, simChoices[0]);
+assert.equal(simOptIn.code, 'FUZZY_MATCH');
 
 const closeChoices = [
   { label: 'A', text: '<math><menclose notation="circle"><mi>x</mi><mo>+</mo><mn>1</mn></menclose></math>' },
@@ -349,6 +352,10 @@ for (const mode of ['strict', 'bestEffort']) {
           btn.innerText = 'TRẢ LỜI';
         }));
         btn.addEventListener('click', () => {
+          if (btn.innerText.trim() === 'BỎ QUA') {
+            if (n < 5) window.__render(n + 1);
+            return;
+          }
           if (btn.innerText.trim() !== 'TRẢ LỜI') return;
           window.__answered.push(n);
           document.querySelectorAll('.answer-sheet .option')[n - 1].classList.add('done');
@@ -400,11 +407,14 @@ for (const mode of ['strict', 'bestEffort']) {
     const errMsgs = await page.evaluate(() => window.__messages.filter(m => m.action === 'BOT_ERROR'));
     assert.deepEqual(errMsgs, [], 'Best-Effort must not abort with BOT_ERROR on per-question failures');
     assert.ok(doneMsg, 'Must emit BOT_DONE');
-    assert.equal(doneMsg.completed, 3, 'Q1, Q3, Q5 must all complete despite Q2 missing and Q4 click failure');
+    assert.equal(doneMsg.answered, 3, 'Q1, Q3, Q5 answered despite Q2 missing and Q4 click failure');
     assert.deepEqual(await page.evaluate(() => window.__answered), [1, 3, 5]);
     assert.deepEqual(doneMsg.skipped.map(s => s.number), [2]);
-    assert.deepEqual(doneMsg.failed.map(f => f.number), [4]);
-    assert.match(doneMsg.text, /3\/5/);
+    assert.equal(doneMsg.blank, 2, 'Q2 (missing) and Q4 (click failure) are confirmed-empty forced blanks');
+    assert.ok(doneMsg.statuses.filter(s => s.status === 'BLANK_FORCED').map(s => s.number).join() === '2,4',
+      'Q2 and Q4 end as BLANK_FORCED with reasons');
+    assert.deepEqual(doneMsg.failed.map(f => f.number), [2, 4]);
+    assert.match(doneMsg.text, /trả lời 3/);
     assert.match(doneMsg.text, /Câu 2/);
     assert.match(doneMsg.text, /Câu 4/);
 

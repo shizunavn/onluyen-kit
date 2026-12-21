@@ -686,12 +686,14 @@ function summarizeResults(results) {
   let skipped = 0;
   let submitted = 0;
   let gradingPending = 0;
+  let partial = 0;
   for (const result of results) {
     if (!result || typeof result !== 'object') continue;
     if (result.skipped) skipped++;
     else if (result.ok) ok++;
     if (result.submitted === true) submitted++;
     if (result.gradingPending === true) gradingPending++;
+    if (result.partial === true) partial++;
   }
   const scoreSummary = scoreUtils.summarizeScores(results);
   return {
@@ -701,6 +703,7 @@ function summarizeResults(results) {
     submitted,
     skipped,
     gradingPending,
+    partial,
     scored: scoreSummary.scored,
     averageScore: scoreSummary.averageScore,
     pendingScores: scoreSummary.pendingScores
@@ -839,6 +842,23 @@ function readLog(root, name) {
         elapsedSeconds: Number.isFinite(row.submissionPlan.elapsedSeconds) ? row.submissionPlan.elapsedSeconds : null
       } : {}),
       submitted: !!row.submitted,
+      submittedUnknown: !!row.submittedUnknown,
+      partial: !!row.partial,
+      answered: Number.isFinite(Number(row.answered)) && row.answered != null ? Number(row.answered) : null,
+      blank: Number.isFinite(Number(row.blank)) && row.blank != null ? Number(row.blank) : null,
+      partiallyFilled: Number.isFinite(Number(row.partiallyFilled)) && row.partiallyFilled != null ? Number(row.partiallyFilled) : null,
+      unknown: Number.isFinite(Number(row.unknown)) && row.unknown != null ? Number(row.unknown) : null,
+      notReached: Number.isFinite(Number(row.notReached)) && row.notReached != null ? Number(row.notReached) : null,
+      processed: Number.isFinite(Number(row.processed)) && row.processed != null ? Number(row.processed) : null,
+      failedQuestions: Array.isArray(row.failed)
+        ? row.failed.slice(0, 50).filter(isPlainObject).map(failure => ({
+          number: Number.isFinite(Number(failure.number)) ? Number(failure.number) : null,
+          phase: typeof failure.phase === 'string' ? redact(failure.phase) : null,
+          code: typeof failure.code === 'string' ? redact(failure.code) : null,
+          status: typeof failure.status === 'string' ? redact(failure.status) : null,
+          reason: failure.reason != null ? redact(String(failure.reason)) : null
+        }))
+        : [],
       gradingPending: !!row.gradingPending,
       model: row.model != null ? redact(String(row.model)) : null
     };

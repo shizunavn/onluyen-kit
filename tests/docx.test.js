@@ -230,10 +230,12 @@ async function mountPopup(browser, contentPage) {
     for (const mode of [{ noRegistration: true }, { noSave: true }]) {
       const failed = await mount(browser, mode);
       await send(failed.page, { action: 'OL_START_BOT', json: answersFor(failed.prepared) });
-      await failed.page.waitForFunction(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR'), { timeout: 10000 });
-      assert.equal(await failed.page.evaluate(() => __answerClicks), 1);
+      await failed.page.waitForFunction(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_DONE'), { timeout: 180000 });
+      const failedDone = await failed.page.evaluate(() => __CLI_RUNTIME_MESSAGES__.find(m => m.action === 'BOT_DONE'));
+      assert.ok(failedDone, 'per-question DOM failures finish with BOT_DONE instead of aborting the whole exam');
+      assert.equal(failedDone.answered, 0, 'no question counts as answered when the page never registers/saves it');
       assert.equal(await failed.page.evaluate(() => __submitClicks), 0);
-      assert.ok(!await failed.page.evaluate(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_DONE')));
+      assert.ok(!await failed.page.evaluate(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR')));
       await failed.page.close();
     }
 
@@ -250,11 +252,16 @@ async function mountPopup(browser, contentPage) {
     const controls = await mount(browser);
     await controls.page.evaluate(() => document.querySelector('.sections > .question:last-of-type .answer').replaceChildren());
     const blocked = await send(controls.page, { action: 'OL_START_BOT', json: answersFor(controls.prepared) });
-    // Source text is intact, but execution must resolve every control before clicking.
+    // Source text is intact; execution resolves controls per question before clicking it.
     assert.equal(blocked.ok, true, blocked.error);
-    await controls.page.waitForFunction(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR'));
-    assert.equal(await controls.page.evaluate(() => __answerClicks), 0);
+    await controls.page.waitForFunction(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_DONE'), { timeout: 60000 });
+    const blockedDone = await controls.page.evaluate(() => __CLI_RUNTIME_MESSAGES__.find(m => m.action === 'BOT_DONE'));
+    assert.ok(blockedDone, 'missing controls fail only their own question');
+    assert.equal(blockedDone.answered, 15);
+    assert.deepEqual(blockedDone.failed.map(f => f.number), [16]);
+    assert.equal(await controls.page.evaluate(() => __answerClicks), 24, 'the broken last question is never clicked');
     assert.equal(await controls.page.evaluate(() => __submitClicks), 0);
+    assert.ok(!await controls.page.evaluate(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR')));
     await controls.page.close();
 
     const incomplete = await mount(browser);
@@ -460,7 +467,7 @@ async function mountPopup(browser, contentPage) {
     await docx2026Page.waitForFunction(() => !window.__BOT_RUNNING__);
     assert.deepEqual(await docx2026Page.evaluate(() => [__mcqClicks2026, __tinymceSets2026, __fallbackInputs2026]), [1, 1, 1]);
 
-    // Strict zero-click failure if an ESSAY editor is disabled
+    // Disabled ESSAY editor fails only its own question; earlier questions still fill.
     await docx2026Page.evaluate(() => {
       document.querySelectorAll('.answer-sheet .option').forEach(el => el.classList.remove('done'));
       document.querySelectorAll('.item-answer').forEach(el => el.classList.remove('active'));
@@ -468,8 +475,13 @@ async function mountPopup(browser, contentPage) {
     });
     const blocked2026 = await send(docx2026Page, { action: 'OL_START_BOT', json: answers2026 });
     assert.equal(blocked2026.ok, true, blocked2026.error);
-    await docx2026Page.waitForFunction(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR'));
-    assert.equal(await docx2026Page.evaluate(() => __mcqClicks2026), 1, 'Strict pre-plan aborts before touching Q1 MCQ');
+    await docx2026Page.waitForFunction(() => !window.__BOT_RUNNING__ && __CLI_RUNTIME_MESSAGES__.filter(m => m.action === 'BOT_DONE').length >= 3, { timeout: 60000 });
+    const blockedDone2026 = await docx2026Page.evaluate(() => [...__CLI_RUNTIME_MESSAGES__].reverse().find(m => m.action === 'BOT_DONE'));
+    assert.equal(blockedDone2026.answered, 2, 'Q1 and Q2 fill; the disabled Q3 editor fails only Q3');
+    assert.ok(blockedDone2026.statuses.some(s => s.number === 3 && s.status === 'PARTIALLY_FILLED'),
+      'Q3 keeps its previous editor text, so it is partially filled rather than blank');
+    assert.equal(await docx2026Page.evaluate(() => __mcqClicks2026), 2, 'Q1 MCQ fills before Q3 fails');
+    assert.ok(!await docx2026Page.evaluate(() => __CLI_RUNTIME_MESSAGES__.some(m => m.action === 'BOT_ERROR')));
 
     // Prompt snapshot persists across content-script reload when signature is unchanged,
     // and partial popup import keeps the user's pasted JSON intact.

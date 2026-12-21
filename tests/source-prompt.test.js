@@ -106,13 +106,14 @@ const degreeSnapshot = {id:'degree-snapshot',signature:math.signature(degreeQues
 const degreeCliPrompt = cli.buildPrompt(degreeQuestions,degreeSnapshot);
 assert.ok(degreeCliPrompt.includes('60°'));
 const degreeEntry = {cau:21,id:'12905060',snapshot_id:degreeSnapshot.id,loai:'MCQ',dap_an:'C',noi_dung_dap_an:'60°.'};
-const degreeSaved = cli.validateAndEnrichAnswers([degreeEntry],degreeQuestions);
+const degreeSaved = cli.validateAndEnrichAnswers([degreeEntry],degreeQuestions).verified;
 assert.equal(degreeSaved[0].dap_an,'C');
 assert.equal(degreeSaved[0].noi_dung_dap_an,'60°.');
 assert.ok(degreeSaved[0].math_content.answer.segments[0].raw.includes('<msup>'));
-assert.equal(cli.validateAndEnrichAnswers(JSON.parse(JSON.stringify(degreeSaved)),degreeQuestions)[0].dap_an,'C');
-assert.throws(()=>cli.validateAndEnrichAnswers([{...degreeEntry,noi_dung_dap_an:'80°.'}],degreeQuestions),error=>
-  error.report.issues.some(issue=>issue.code==='ID_CONFLICT'&&issue.diagnostic.choiceLabel==='C'&&issue.diagnostic.rightText==='60'));
+assert.equal(cli.validateAndEnrichAnswers(JSON.parse(JSON.stringify(degreeSaved)),degreeQuestions).verified[0].dap_an,'C');
+const degreeConflict = cli.validateAndEnrichAnswers([{...degreeEntry,noi_dung_dap_an:'80°.'}],degreeQuestions);
+assert.equal(degreeConflict.verified.length, 0, 'ID/content conflict is isolated per question instead of throwing');
+assert.ok(degreeConflict.unresolved.some(issue=>issue.code==='ID_CONFLICT'&&issue.diagnostic&&issue.diagnostic.choiceLabel==='C'&&issue.diagnostic.rightText==='60'));
 
 // Deliberately outside the parser's grammar. These are sources, not flattened text.
 const unknown = '<math><menclose notation="circle"><mi>x</mi></menclose></math>';
@@ -184,7 +185,7 @@ assert.equal(incompleteQuestions[0].choices.length,2, 'Do not silently remove an
 assert.throws(()=>cli.buildPrompt(incompleteQuestions),e=>e.report?.issues.some(i=>i.code==='SCRAPE_INCOMPLETE'));
 // WeakMap contexts intentionally belong to the exact collected array.
 const questions = [question]; cli.buildPrompt(questions, snapshot);
-const saved = cli.validateAndEnrichAnswers([{ ...entry, noi_dung_dap_an: unknown }], questions);
+const saved = cli.validateAndEnrichAnswers([{ ...entry, noi_dung_dap_an: unknown }], questions).verified;
 assert.equal(saved[0].noi_dung_dap_an, unknown);
 assert.equal(saved[0].verification.basis, 'snapshot');
 assert.equal(cli.matchBankAnswers(questions, JSON.parse(JSON.stringify(saved))).matched.length, 1);
@@ -258,7 +259,7 @@ const send = (page, payload) => {
     const again = await send(page, { action:'OL_GET_AI_PROMPT' });
     assert.ok(again.prompt.includes(prepared.snapshot.id), 'Repeated exports keep the same source snapshot');
     cli.buildPrompt(prepared.questions, {...prepared.snapshot, questions: prepared.questions});
-    const answers = cli.validateAndEnrichAnswers(prepared.questions.map(q => ({cau:q.number,id:q.sourceId,loai:'MCQ',dap_an:'A',snapshot_id:prepared.snapshot.id})), prepared.questions);
+    const answers = cli.validateAndEnrichAnswers(prepared.questions.map(q => ({cau:q.number,id:q.sourceId,loai:'MCQ',dap_an:'A',snapshot_id:prepared.snapshot.id})), prepared.questions).verified;
     const loaded = await send(page, {action:'OL_LOAD_DATABASE',json:answers});
     assert.equal(loaded.ok,true,loaded.error);
     const failed = await send(page,{action:'OL_LOAD_DATABASE',json:answers.map((a,i)=>i?{...a,noi_dung_dap_an:'Wrong final answer'}:a)});

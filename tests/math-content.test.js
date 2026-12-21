@@ -102,6 +102,30 @@ cases.different.push([dateQuestionHtml, dateQuestionHtml.replace('18/12/2021', '
 cases.different.push(['Ngày 18/12/2021.', 'Ngày 18/11/2021.']);
 cases.different.push(['Ngày 18/12/2021.', 'Ngày 18/12/2022.']);
 cases.unsupported.push('Ngày $18/12/2021$.', 'Ngày 18/12/2021, tỉ lệ 1/2/3.', 'Ngày 29/02/2021.');
+cases.equal.push(
+  ['$0,47$', '$0.47$'],
+  ['$x=0,47$', '<math><mrow><mi>x</mi><mo>=</mo><mn>0</mn><mo>,</mo><mn>47</mn></mrow></math>'],
+  ['$\\rm{  }47$', '$47$'],
+  ['${\\rm{  }}{Q_3}$', '$Q_3$'],
+  ['$(1,2)$', '<math><mrow><mo>(</mo><mn>1</mn><mo>,</mo><mn>2</mn><mo>)</mo></mrow></math>'],
+  ['$47\\%$', '<math><mrow><mn>47</mn><mo>%</mo></mrow></math>'],
+  ['${Q_1}$', '$Q_1$'],
+  ['$1,2;3,4$', '$1.2;3.4$'],
+  ['$1;2,3$', '$1;2.3$'],
+  ['$1;2,3$', '<math><mrow><mn>1</mn><mo>;</mo><mn>2</mn><mo>,</mo><mn>3</mn></mrow></math>'],
+  ['$1;2.3$', '<math><mrow><mn>1</mn><mo>;</mo><mn>2</mn><mo>.</mo><mn>3</mn></mrow></math>'],
+  ['$1,2.3$', '<math><mrow><mn>1</mn><mo>,</mo><mn>2</mn><mo>.</mo><mn>3</mn></mrow></math>']
+);
+cases.different.push(
+  ['$0,47$', '$0,74$'],
+  ['$-0,47$', '$0,47$'],
+  ['$47\\%$', '$47$'],
+  ['${Q_1}$', '${Q_2}$'],
+  ['$(1,2)$', '$(1.2)$'],
+  ['$\\sin(0,47)$', '$\\sin(0.47)$'],
+  ['$1,2;3,4$', '$1.2;3.5$'],
+  ['<math><mrow><mn>0</mn><mo>,</mo><mn>47</mn></mrow></math>', '$0,74$']
+);
 cases.equal.push(['18/12/2021', '18/12/2021'], ['Tỉ số 18/12/2021.', 'Tỉ số 18/12/2021']);
 assert.equal(math.canonicalize(dateQuestionHtml).status, 'ok', 'User-provided vaccination HTML must remain readable');
 assert.ok(math.readContent(dateQuestionHtml).segments.some(s => s.format === 'text' && s.raw.includes('18/12/2021')), 'Retain date text and slashes instead of inventing fraction structure');

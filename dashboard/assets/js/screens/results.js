@@ -18,6 +18,7 @@ const DETAIL_COLUMNS = [
   { key: 'accountAlias', label: 'Tài khoản' },
   { key: 'testId', label: 'Bài' },
   { key: 'state', label: 'Trạng thái' },
+  { key: 'progress', label: 'Tiến độ câu' },
   { key: 'score', label: 'Điểm', align: 'right' },
   { key: 'estimatedScore', label: 'Điểm dự kiến', align: 'right' },
   { key: 'difficulty', label: 'Độ khó' },
@@ -120,6 +121,7 @@ export function mount(root, ctx) {
           ),
       },
       { key: 'submitted', label: 'Đã nộp', align: 'right', render: (row) => fmtNumber(row.submitted) },
+      { key: 'partial', label: 'Một phần', align: 'right', render: (row) => fmtNumber(row.partial || 0) },
       {
         key: 'gradingPending',
         label: 'Chờ chấm',
@@ -503,6 +505,23 @@ export function mount(root, ctx) {
               },
             };
           }
+          if (col.key === 'progress') {
+            return {
+              key: 'progress',
+              label: col.label,
+              render: (item) => {
+                if (item.answered == null && !item.questions) return '—';
+                const reasons = (item.failedQuestions || [])
+                  .slice(0, 3)
+                  .map(f => `Câu ${f.number}: ${f.reason || f.code || ''}`)
+                  .join('; ');
+                return h('span', {
+                  title: reasons || undefined,
+                  text: `${item.answered ?? '—'}/${item.questions || '—'} trả lời · ${item.blank ?? 0} trống · ${item.partiallyFilled ?? 0} điền dở · ${item.unknown ?? 0} chưa rõ · ${item.notReached ?? 0} chưa tới`,
+                });
+              },
+            };
+          }
           if (col.key === 'accountAlias') {
             return {
               key: col.key,
@@ -702,6 +721,7 @@ function rowState(item) {
   if (item.skipped) return { label: 'Bỏ qua', kind: 'warn' };
   if (!item.ok) return { label: 'Lỗi', kind: 'danger' };
   if (item.gradingPending) return { label: 'Chờ chấm', kind: 'warn' };
+  if (item.partial) return { label: 'Một phần', kind: 'warn' };
   if (item.submitted) return { label: 'Đã nộp', kind: 'ok' };
   return { label: 'Xong', kind: 'ok' };
 }

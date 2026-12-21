@@ -116,6 +116,7 @@
   let lastKnownQuestionCount = 0;
   let botRunSaveTimer = null;
   let pendingBotRunRecord = null;
+  let activeBotRun = null;
 
   function promptSnapshotStorageKey(key = activeExamKey) {
     return key ? `onluyen_prompt_snapshot:${key}` : null;
@@ -163,9 +164,10 @@
   function syncExamContext() {
     const key = domUtils.examStorageKey();
     if (key === activeExamKey) return examRestore;
+    const previousKey = activeExamKey;
     activeExamKey = key;
     const revision = ++examRevision;
-    stopAutoBot();
+    stopAutoBot('exam-changed');
     examSnapshot = null;
     examSnapshotContext = null;
     promptSnapshot = null;
@@ -176,6 +178,7 @@
     cachedExportAdvice = null;
     lastKnownQuestionCount = 0;
     clearBotRun();
+    clearBotRunStorage(previousKey && previousKey !== key ? `onluyen_bot_run:${previousKey}` : null);
     window.__ONLUYEN_RAW_DATA__ = null;
     window.__ONLUYEN_RAW_DATA_SCORE__ = 0;
     parseAndLoadDatabase([]);
@@ -776,7 +779,12 @@
     if (mapping.blank) {
       delete exported.dap_an;
       exported.bo_trong = true;
-      return { q: question.number, type, answer: null, blank: true, sourceId, answerText: null, questionText: question.prompt, verification, exported };
+      const forcedBlank = !!(entry.blank_reason || entry.forced_blank || entry.blank_forced || verification?.forcedBlank);
+      const blankReason = entry.blank_reason || (verification?.forcedBlank ? verification.reason : null);
+      if (entry.blank_reason) exported.blank_reason = entry.blank_reason;
+      if (entry.blank_phase) exported.blank_phase = entry.blank_phase;
+      if (entry.blank_code) exported.blank_code = entry.blank_code;
+      return { q: question.number, type, answer: null, blank: true, forcedBlank, blankReason, blankPhase: entry.blank_phase || null, blankCode: entry.blank_code || null, sourceId, answerText: null, questionText: question.prompt, verification, exported };
     }
     if (type === 'SHORT' || type === 'ESSAY') {
       return { q: question.number, type, answer, sourceId, answerText: null, questionText: question.prompt, verification, exported };
@@ -926,6 +934,9 @@
   async function validateDatabase(inputJson, commit = false, forceRefresh = false, options = {}) {
     if (preflightRunning || window.__BOT_RUNNING__) throw new Error('Đang đọc đề hoặc chạy bot; hãy dừng trước khi kiểm tra lại.');
     const strict = Boolean(options?.strict);
+    const executionMode = options?.executionMode === 'strict' ? 'strict'
+      : options?.executionMode === 'bestEffort' ? 'bestEffort'
+      : (strict ? 'strict' : 'bestEffort');
     const items = promptBuilder.parseJsonAnswerPayload(inputJson);
     if (!items.length && commit) {
       parseAndLoadDatabase([]);
@@ -975,7 +986,8 @@
       });
       lastMatchReport = math.matchReport(validation, { extensionVersion: chrome.runtime.getManifest?.().version || 'development' });
 
-      const usable = strict ? validation.ok : validation.canRunPartial;
+      const hasFatalIssue = validation.issues.some(issue => issue.code === 'DUPLICATE_QUESTION');
+      const usable = validation.ok || (!strict && validation.canRunPartial && !hasFatalIssue);
       if (!usable) throw matchFailure(lastMatchReport);
 
       if (commit) {
@@ -1006,7 +1018,8 @@
           databaseValidation = {
             revision,
             key,
-            strict,
+            strict: validation.ok,
+            executionMode,
             signature: math.signature(questions),
             questions,
             questionsByNumber: new Map(questions.map(q => [q.number, q])),
@@ -1081,13 +1094,14 @@
     return promptKey ? window.__ONLUYEN_DATABASE_BY_PROMPT__.get(promptKey) || null : null;
   }
 
-  function buildCompletionText(completed, total, skipped, failed) {
-    const missed = [
-      ...(skipped || []).map(item => `Câu ${item.number}`),
-      ...(failed || []).map(item => `Câu ${item.number}`)
-    ];
-    if (!missed.length) return `Hoàn tất! Đã điền thành công ${completed}/${total} câu.`;
-    return `Hoàn tất! Đã điền ${completed}/${total} câu. Bỏ qua/lỗi ${missed.length} câu cần tự chọn: ${missed.join(', ')}.`;
+  function buildCompletionText(counts, total, skipped, failed) {
+    const c = counts && typeof counts === 'object' ? counts : { answered: Number(counts) || 0 };
+    const answered = c.answered ?? c.completed ?? 0;
+    const blank = c.blank ?? 0;
+    const missed = [...(failed || [])].map(item => `Câu ${item.number}`);
+    const head = c.stopped ? 'Đã dừng!' : 'Hoàn tất!';
+    const base = `${head} Đã điền ${answered + blank}/${total} câu (trả lời ${answered}, bỏ trống ${blank}).`;
+    return missed.length ? `${base} Lỗi/cần tự chọn ${missed.length} câu: ${missed.join(', ')}.` : base;
   }
 
   const botRunStorageKey = () => activeExamKey ? `onluyen_bot_run:${activeExamKey}` : null;
@@ -1110,6 +1124,7 @@
 
   function saveBotRun(record, immediate = false) {
     pendingBotRunRecord = record;
+    try { window.__ONLUYEN_LAST_BOT_RUN__ = record; } catch (_error) { /* ignore */ }
     if (immediate || record?.done) {
       flushBotRun();
       return;
@@ -1119,18 +1134,22 @@
     }
   }
 
+  function clearBotRunStorage(key) {
+    if (!key) return;
+    try {
+      const pending = chrome.storage.local.remove([key]);
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch (_error) { /* bỏ qua */ }
+  }
+
   function clearBotRun() {
     if (botRunSaveTimer !== null) {
       clearTimeout(botRunSaveTimer);
       botRunSaveTimer = null;
     }
     pendingBotRunRecord = null;
-    const key = botRunStorageKey();
-    if (!key) return;
-    try {
-      const pending = chrome.storage.local.remove([key]);
-      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-    } catch (_error) { /* bỏ qua */ }
+    try { window.__ONLUYEN_LAST_BOT_RUN__ = null; } catch (_error) { /* ignore */ }
+    clearBotRunStorage(botRunStorageKey());
   }
 
   function readBotRun() {
@@ -1149,7 +1168,11 @@
   }
 
   async function runAutoBot(options = {}) {
-    const strict = Boolean(options.strict || databaseValidation?.strict);
+    const executionMode = options.executionMode === 'strict' ? 'strict' : 'bestEffort';
+    const executionStrict = executionMode === 'strict';
+    const runId = options.runId || null;
+    const stopAt = Number.isFinite(options.stopAt) ? options.stopAt : null;
+    const questionTimeoutMs = Number.isFinite(options.questionTimeoutMs) && options.questionTimeoutMs > 0 ? options.questionTimeoutMs : 30000;
     const botRevision = examRevision;
     if (window.__ONLUYEN_DATABASE__.size === 0 && !stagedDatabaseInput) {
       throw new Error('Database đáp án đang trống. Vui lòng dùng "AI Tự Giải" hoặc nạp JSON đáp án trước.');
@@ -1158,29 +1181,80 @@
 
     const isActive = () => window.__BOT_RUNNING__ && botRevision === examRevision;
     const activeAdapter = adapters.getActiveAdapter();
+    const runState = { runId, stopAt, stopReason: null, timer: null };
+    activeBotRun = runState;
+    if (stopAt) {
+      runState.timer = setTimeout(() => {
+        if (activeBotRun === runState) {
+          if (!runState.stopReason) runState.stopReason = 'deadline';
+          window.__BOT_RUNNING__ = false;
+        }
+      }, Math.max(0, stopAt - Date.now()));
+    }
+    const stopReached = () => !!stopAt && Date.now() >= stopAt;
+    const clearRunTimer = () => {
+      if (runState.timer) {
+        clearTimeout(runState.timer);
+        runState.timer = null;
+      }
+    };
 
     if (activeAdapter.name === 'docx') {
       window.__BOT_RUNNING__ = true;
       await debugLogger.begin(databaseValidation?.questions?.length || 0);
       try {
         const result = await adapters.docx.runDocxBot({
-          strict,
+          strict: executionStrict,
           validation: databaseValidation,
           isActive,
           assertLiveQuestion,
           debugLogger,
-          sendProgress: (current, total, text) => runtimeSendMessage({ action: 'BOT_PROGRESS', current, total, text }).catch(() => {})
+          stopAt,
+          questionTimeoutMs,
+          sendProgress: (current, total, text) => runtimeSendMessage({ action: 'BOT_PROGRESS', runId, current, total, text }).catch(() => {})
         });
-        if (result.stopped || botRevision !== examRevision) return;
-        runtimeSendMessage({
+        const examChanged = botRevision !== examRevision;
+        const counts = {
+          answered: result.answered ?? result.completed ?? 0,
+          blank: result.blank ?? 0,
+          blankForced: result.blankForced ?? 0,
+          blankPlanned: result.blankPlanned ?? 0,
+          partiallyFilled: result.partiallyFilled ?? 0,
+          unknown: result.unknown ?? 0,
+          notReached: result.notReached ?? 0,
+          processed: result.processed ?? result.completed ?? 0
+        };
+        const stopped = Boolean(result.stopped) || examChanged;
+        if (examChanged) runState.stopReason = 'exam-changed';
+        else if (stopped && !runState.stopReason) runState.stopReason = stopReached() ? 'deadline' : 'user';
+        const payload = {
           action: 'BOT_DONE',
-          completed: result.completed,
+          runId,
+          ok: true,
+          partial: examChanged || Boolean(result.partial ?? (counts.blankForced + counts.partiallyFilled + counts.unknown + counts.notReached > 0 || (result.failed || []).length > 0)),
+          submitted: false,
+          completed: counts.answered + counts.blank,
           total: result.total,
-          skipped: result.skipped,
-          failed: result.failed,
-          text: buildCompletionText(result.completed, result.total, result.skipped, result.failed)
-        }).catch(() => {});
+          ...counts,
+          stopped,
+          stopReason: stopped ? (runState.stopReason || 'user') : null,
+          skipped: result.skipped || [],
+          failed: result.failed || [],
+          statuses: result.statuses || [],
+          text: buildCompletionText({ ...counts, stopped }, result.total, result.skipped, result.failed)
+        };
+        if (!examChanged) {
+          saveBotRun({
+            runId, nextIndex: result.total + 1, total: result.total,
+            completed: payload.completed, ...counts,
+            skipped: payload.skipped, failed: payload.failed, statuses: payload.statuses,
+            done: true, stopped, stopReason: payload.stopReason, text: payload.text
+          });
+        }
+        runtimeSendMessage(payload).catch(() => {});
       } finally {
+        clearRunTimer();
+        if (activeBotRun === runState) activeBotRun = null;
         if (botRevision === examRevision) window.__BOT_RUNNING__ = false;
       }
       return;
@@ -1191,44 +1265,146 @@
     const total = Math.max(questions.length, window.__ONLUYEN_DATABASE_EXPORT__.length);
     await debugLogger.begin(total);
 
-    let completed = 0;
     let stopped = false;
     const skippedQuestions = [...(databaseValidation?.skipped || [])];
-    const failedQuestions = [];
     const resume = options.resume && typeof options.resume === 'object' ? options.resume : null;
     if (resume) {
-      completed = Math.max(0, Number(resume.completed) || 0);
       for (const item of resume.skipped || []) {
         if (!skippedQuestions.some(entry => entry.number === item.number)) skippedQuestions.push(item);
       }
-      failedQuestions.push(...(resume.failed || []));
-    } else {
+    } else if (botRevision === examRevision) {
       clearBotRun();
     }
     const startAt = Math.min(Math.max(1, Number(resume?.nextIndex) || 1), Math.max(total, 1));
-    const persistBotRun = nextIndex => saveBotRun({
-      nextIndex,
-      total,
-      completed,
-      skipped: skippedQuestions,
-      failed: failedQuestions,
-      done: false,
-      text: ''
-    });
+    const statusByNumber = new Map();
+    for (let n = 1; n <= total; n++) statusByNumber.set(n, { number: n, status: 'NOT_REACHED' });
+    if (resume) {
+      for (const item of resume.statuses || []) {
+        if (item && statusByNumber.has(item.number)) statusByNumber.set(item.number, { ...item });
+      }
+      if (!resume.statuses?.length && Number(resume.completed) > 0) {
+        for (let n = 1; n < startAt; n++) statusByNumber.set(n, { number: n, status: 'ANSWERED' });
+      }
+    }
+    const setStatus = (number, status, extra = {}) => statusByNumber.set(number, { number, status, ...extra });
+    const countsNow = () => {
+      const values = [...statusByNumber.values()];
+      const count = s => values.filter(v => v.status === s).length;
+      const answered = count('ANSWERED'), blankForced = count('BLANK_FORCED'), blankPlanned = count('BLANK_PLANNED');
+      return {
+        answered, blankForced, blankPlanned, blank: blankForced + blankPlanned,
+        partiallyFilled: count('PARTIALLY_FILLED'), unknown: count('FAILED'), notReached: count('NOT_REACHED'),
+        processed: total - count('NOT_REACHED')
+      };
+    };
+    const failedList = () => [...statusByNumber.values()]
+      .filter(v => ['FAILED', 'PARTIALLY_FILLED', 'BLANK_FORCED'].includes(v.status))
+      .map(v => ({ number: v.number, phase: v.phase || 'fill', code: v.code || v.status, status: v.status, reason: v.reason || '' }));
+    const persistBotRun = nextIndex => {
+      if (botRevision !== examRevision) return;
+      const c = countsNow();
+      saveBotRun({
+        runId, nextIndex, total,
+        completed: c.answered + c.blank,
+        answered: c.answered, blank: c.blank, blankForced: c.blankForced, blankPlanned: c.blankPlanned,
+        partiallyFilled: c.partiallyFilled, unknown: c.unknown, notReached: c.notReached, processed: c.processed,
+        skipped: skippedQuestions, failed: failedList(), statuses: [...statusByNumber.values()],
+        done: false, stopped: !!runState.stopReason, stopReason: runState.stopReason, text: ''
+      });
+    };
+    const hasCurrentQuestionData = i => {
+      try {
+        if (!adapters.stepSchool.currentQuestionMatches(i)) return true;
+        const rootEl = adapters.stepSchool.getCurrentQuestionRoot();
+        if (!rootEl) return true;
+        if (rootEl.querySelector('input[type="radio"]:checked, input[type="checkbox"]:checked')) return true;
+        const input = rootEl.querySelector('.answer-input input[type="text"], input.can-resize-second, textarea');
+        return !!(input && domUtils.cleanText(input.value));
+      } catch (_error) {
+        return true;
+      }
+    };
+    const isFatalExamError = err => {
+      if (botRevision !== examRevision) return true;
+      const codes = [err?.code, ...(err?.report?.issues || []).map(issue => issue.code)];
+      return codes.some(code => code === 'PAGE_CHANGED');
+    };
+    const classifyCurrent = (i, entry, stoppedFlag) => {
+      try {
+        if (entry && !entry.blank && adapters.stepSchool.questionRecordedState?.(i) === true) {
+          if (!adapters.stepSchool.currentQuestionMatches(i)) return 'ANSWERED';
+          const recordedRoot = adapters.stepSchool.getCurrentQuestionRoot();
+          const entryType = String(entry.type || '').toUpperCase();
+          if (recordedRoot && entryType !== 'SHORT'
+              && adapters.stepSchool.recordedAnswerMatches?.(recordedRoot, entry, databaseValidation)) return 'ANSWERED';
+        }
+        if (!adapters.stepSchool.currentQuestionMatches(i)) return stoppedFlag ? 'NOT_REACHED' : 'FAILED';
+        const rootEl = adapters.stepSchool.getCurrentQuestionRoot();
+        if (!rootEl) return stoppedFlag ? 'NOT_REACHED' : 'FAILED';
+        const type = String(entry?.type || '').toUpperCase();
+        if (type === 'TF' || (entry?.answer && typeof entry.answer === 'object')) {
+          const checked = rootEl.querySelectorAll('input[type="radio"]:checked').length;
+          if (checked > 0 && checked < 4) return 'PARTIALLY_FILLED';
+          if (checked >= 4) return 'FAILED';
+        }
+        if (type === 'SHORT' || type === 'ESSAY') {
+          const input = rootEl.querySelector('.answer-input input[type="text"], input.can-resize-second, textarea');
+          if (input && domUtils.cleanText(input.value)) return 'PARTIALLY_FILLED';
+        }
+        if (!entry?.blank && rootEl.querySelector('input[type="radio"]:checked')) return 'FAILED';
+      } catch (_error) { /* unknown state */ }
+      return stoppedFlag ? 'NOT_REACHED' : 'FAILED';
+    };
 
     try {
       persistBotRun(startAt);
       for (let i = startAt; i <= total; i++) {
-        if (!isActive()) {
+        if (!isActive() || stopReached()) {
+          if (stopReached() && !runState.stopReason) runState.stopReason = 'deadline';
           stopped = true;
           break;
         }
         runtimeSendMessage({
           action: 'BOT_PROGRESS',
+          runId,
           current: i,
           total,
           text: `Đang điền câu ${i}/${total}...`
         }).catch(() => {});
+
+        let questionCancelled = false;
+        const questionIsActive = () => !questionCancelled && isActive() && !stopReached();
+        const raceQuestion = async factory => {
+          questionCancelled = false;
+          let timer = null;
+          const budget = stopAt ? Math.max(0, Math.min(questionTimeoutMs, stopAt - Date.now())) : questionTimeoutMs;
+          const pending = factory();
+          try {
+            return await Promise.race([pending, new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                questionCancelled = true;
+                reject(Object.assign(new Error(`Câu ${i}: quá thời gian xử lý.`), { code: 'QUESTION_TIMEOUT', phase: 'fill' }));
+              }, budget);
+            })]);
+          } catch (err) {
+            questionCancelled = true;
+            throw err;
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+        const fillWith = entry => raceQuestion(() => activeAdapter.fillAndConfirmQuestion(i, total, entry, {
+          isActive: questionIsActive,
+          validation: databaseValidation,
+          assertLiveQuestion,
+          debugLogger
+        }));
+        const markStoppedHere = (entry, err) => {
+          if (stopReached() && !runState.stopReason) runState.stopReason = 'deadline';
+          setStatus(i, classifyCurrent(i, entry, true),
+            { phase: err?.phase || 'fill', code: err?.code || 'STOPPED', reason: err?.message || 'Dừng giữa chừng khi đang xử lý câu.' });
+          stopped = true;
+        };
 
         const answerEntry = answerEntryForCurrentQuestion(i);
         if (!answerEntry) {
@@ -1238,66 +1414,146 @@
             ? `${preSkipped.code ? `${preSkipped.code}: ` : ''}${preSkipped.reason}`
             : `Thiếu đáp án khớp câu ${i} (ID ${liveId || 'không xác định'}) trong Database.`;
           debugLogger.log(`câu ${i}: bỏ qua › ${reason}`);
-          if (strict) throw new Error(`${reason} Database có thể thuộc bài khác; hãy nạp đáp án đúng bài hoặc tạo lại bằng "Sao chép Prompt AI" / "AI Tự Giải".`);
+          if (executionStrict) throw new Error(`${reason} Database có thể thuộc bài khác; hãy nạp đáp án đúng bài hoặc tạo lại bằng "Sao chép Prompt AI" / "AI Tự Giải".`);
           if (!preSkipped) {
             skippedQuestions.push({ number: i, reason: 'Thiếu đáp án khớp trong Database' });
+          }
+          const questionType = databaseValidation?.questionsByNumber?.get(i)?.answerType || 'MCQ';
+          try {
+            const blankRes = await fillWith({ q: i, type: questionType, blank: true, answer: null });
+            if (blankRes?.stopped || !isActive() || stopReached()) {
+              markStoppedHere(null, null);
+              break;
+            }
+            setStatus(i, 'BLANK_FORCED', { phase: preSkipped?.phase || 'match', code: preSkipped?.code || 'MISSING_ANSWER', reason: `${reason} Đã xác nhận câu còn trống.` });
+          } catch (err) {
+            if (!isActive() || stopReached()) {
+              markStoppedHere(null, err);
+              break;
+            }
+            if (isFatalExamError(err)) {
+              setStatus(i, 'FAILED', { phase: err.phase || 'match', code: err.code || 'PAGE_CHANGED', reason: err.message });
+              persistBotRun(i + 1);
+              throw err;
+            }
+            setStatus(i, classifyCurrent(i, null, false), { phase: err.phase || 'fill', code: err.code || 'BLANK_CONFIRM_FAILED', reason: `${reason} Không xác nhận được câu trống: ${err.message}` });
           }
           persistBotRun(i + 1);
           continue;
         }
 
+        const intendedBlank = answerEntry.blank === true;
+        const forcedBlank = intendedBlank && !!(answerEntry.forcedBlank || answerEntry.blankReason || answerEntry.verification?.forcedBlank);
         try {
-          const stepRes = await activeAdapter.fillAndConfirmQuestion(i, total, answerEntry, {
-            isActive,
-            validation: databaseValidation,
-            assertLiveQuestion,
-            debugLogger
-          });
-          if (stepRes?.stopped || !isActive()) {
-            stopped = true;
+          const stepRes = await fillWith(answerEntry);
+          if (stepRes?.stopped || !isActive() || stopReached()) {
+            markStoppedHere(answerEntry, null);
             break;
           }
-          completed++;
+          if (stepRes?.partiallyFilled || stepRes?.status === 'PARTIALLY_FILLED') {
+            setStatus(i, 'PARTIALLY_FILLED', { phase: 'fill', code: 'PARTIALLY_FILLED', reason: stepRes.reason || 'Câu điền chưa đầy đủ.' });
+          } else if (intendedBlank) {
+            setStatus(i, forcedBlank ? 'BLANK_FORCED' : 'BLANK_PLANNED',
+              forcedBlank ? { phase: answerEntry.blankPhase || 'match', code: answerEntry.blankCode || 'FORCED_BLANK', reason: answerEntry.blankReason || 'Câu lỗi đã xác nhận còn trống.' } : {});
+          } else {
+            setStatus(i, 'ANSWERED', {});
+          }
           persistBotRun(i + 1);
           if (stepRes?.finished) break;
         } catch (err) {
-          if (!isActive()) {
-            stopped = true;
+          if (!isActive() || stopReached()) {
+            markStoppedHere(answerEntry, err);
             break;
           }
           debugLogger.log(`câu ${i} LỖI: ${err.message}`);
-          if (strict) throw err;
-          failedQuestions.push({ number: i, reason: err.message });
+          if (executionStrict || isFatalExamError(err)) {
+            setStatus(i, 'FAILED', { phase: err.phase || 'match', code: err.code || 'FILL_FAILED', reason: err.message });
+            persistBotRun(i + 1);
+            throw err;
+          }
+          if (!intendedBlank && !hasCurrentQuestionData(i)) {
+            try {
+              const blankRes = await fillWith({ q: i, type: answerEntry.type, blank: true, answer: null });
+              if (blankRes?.stopped || !isActive() || stopReached()) {
+                markStoppedHere(answerEntry, err);
+                break;
+              }
+              setStatus(i, 'BLANK_FORCED', { phase: err.phase || 'fill', code: err.code || 'FILL_FAILED', reason: `${err.message} Đã xác nhận câu còn trống.` });
+              persistBotRun(i + 1);
+              continue;
+            } catch (_blankErr) {
+              if (!isActive() || stopReached()) {
+                markStoppedHere(answerEntry, err);
+                break;
+              }
+              // fall through to state classification
+            }
+          }
+          setStatus(i, classifyCurrent(i, answerEntry, false), { phase: err.phase || 'fill', code: err.code || 'FILL_FAILED', reason: err.message });
+          persistBotRun(i + 1);
         }
       }
     } finally {
-      flushBotRun();
+      clearRunTimer();
+      if (activeBotRun === runState) activeBotRun = null;
+      if (botRevision === examRevision) flushBotRun();
       debugLogger.flush?.();
       if (botRevision === examRevision) window.__BOT_RUNNING__ = false;
     }
 
-    if (stopped || botRevision !== examRevision) return;
-    const doneText = buildCompletionText(completed, total, skippedQuestions, failedQuestions);
-    saveBotRun({
-      nextIndex: total + 1,
-      total,
-      completed,
-      skipped: skippedQuestions,
-      failed: failedQuestions,
-      done: true,
-      text: doneText
-    });
-    runtimeSendMessage({
+    const examChanged = botRevision !== examRevision;
+    const c = countsNow();
+    const failed = failedList();
+    const isStopped = stopped || !!runState.stopReason || examChanged;
+    if (examChanged) runState.stopReason = 'exam-changed';
+    else if (isStopped && !runState.stopReason) runState.stopReason = stopReached() ? 'deadline' : 'user';
+    const partial = examChanged || (c.blankForced + c.partiallyFilled + c.unknown + c.notReached) > 0 || failed.length > 0 || skippedQuestions.length > 0;
+    const doneText = buildCompletionText({ ...c, stopped: isStopped }, total, skippedQuestions, failed);
+    const donePayload = {
       action: 'BOT_DONE',
-      completed,
+      runId,
+      ok: true,
+      partial,
+      submitted: false,
+      completed: c.answered + c.blank,
       total,
+      processed: c.processed,
+      answered: c.answered,
+      blank: c.blank,
+      blankForced: c.blankForced,
+      blankPlanned: c.blankPlanned,
+      partiallyFilled: c.partiallyFilled,
+      unknown: c.unknown,
+      notReached: c.notReached,
+      stopped: isStopped,
+      stopReason: isStopped ? runState.stopReason : null,
       skipped: skippedQuestions,
-      failed: failedQuestions,
+      failed,
+      statuses: [...statusByNumber.values()],
       text: doneText
-    }).catch(() => {});
+    };
+    if (!examChanged) {
+      saveBotRun({
+        runId,
+        nextIndex: total + 1,
+        total,
+        completed: donePayload.completed,
+        answered: c.answered, blank: c.blank, blankForced: c.blankForced, blankPlanned: c.blankPlanned,
+        partiallyFilled: c.partiallyFilled, unknown: c.unknown, notReached: c.notReached, processed: c.processed,
+        skipped: skippedQuestions,
+        failed,
+        statuses: donePayload.statuses,
+        done: true,
+        stopped: isStopped,
+        stopReason: donePayload.stopReason,
+        text: doneText
+      });
+    }
+    runtimeSendMessage(donePayload).catch(() => {});
   }
 
-  function stopAutoBot() {
+  function stopAutoBot(reason = 'user') {
+    if (activeBotRun && !activeBotRun.stopReason) activeBotRun.stopReason = reason;
     window.__BOT_RUNNING__ = false;
     collectionCancelled = true;
     validationCancelled = true;
@@ -1400,7 +1656,7 @@
           if (solveRevision !== examRevision || solveKey !== domUtils.examStorageKey()) {
             throw new Error('Đã chuyển sang bài khác. Hãy giải lại đề hiện tại.');
           }
-          const validated = await validateDatabase(answers, true, false, { strict: Boolean(message.strict) });
+          const validated = await validateDatabase(answers, true, false, { strict: Boolean(message.strict), executionMode: 'bestEffort' });
           const normalizedJson = databaseExportJson();
           sendResponse({
             ok: true,
@@ -1424,7 +1680,12 @@
     }
 
     if (message?.action === 'OL_LOAD_DATABASE') {
-      validateDatabase(message.json, true, false, { strict: Boolean(message.strict), allowBlank: Boolean(message.allowBlank) })
+      const loadStrict = message.validationMode ? message.validationMode === 'strict' : Boolean(message.strict);
+      validateDatabase(message.json, true, false, {
+        strict: loadStrict,
+        executionMode: message.executionMode || (loadStrict ? 'strict' : 'bestEffort'),
+        allowBlank: Boolean(message.allowBlank)
+      })
         .then(sendResponse)
         .catch(err => sendResponse({ ok: false, error: err.message, report: err.report }));
       return true;
@@ -1448,7 +1709,14 @@
         return false;
       }
       const botRevision = examRevision;
-      const strict = Boolean(message.strict);
+      const validationMode = message.validationMode || (message.strict ? 'strict' : 'bestEffort');
+      const validationStrict = validationMode === 'strict';
+      const executionMode = message.executionMode === 'strict' ? 'strict' : 'bestEffort';
+      const runId = message.runId || (() => {
+        try { return crypto.randomUUID(); } catch (_e) { return `run-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`; }
+      })();
+      const stopAt = Number.isFinite(message.stopAt) ? message.stopAt : null;
+      const questionTimeoutMs = Number.isFinite(message.questionTimeoutMs) && message.questionTimeoutMs > 0 ? message.questionTimeoutMs : undefined;
       const resuming = message.action === 'OL_RESUME_BOT';
       const failed = err => {
         const report = err.report?.issues?.map(issue =>
@@ -1456,19 +1724,41 @@
           .join(' / ') || 'không có chi tiết';
         debugLogger.log(`LỖI: ${err.message} › ${report}`);
         if (botRevision === examRevision) {
-          runtimeSendMessage({ action: 'BOT_ERROR', error: err.message, report: err.report }).catch(() => {});
+          runtimeSendMessage({ action: 'BOT_ERROR', runId, error: err.message, report: err.report }).catch(() => {});
+        } else {
+          runtimeSendMessage({
+            action: 'BOT_DONE',
+            runId,
+            ok: true,
+            partial: true,
+            submitted: false,
+            stopped: true,
+            stopReason: 'exam-changed',
+            answered: 0,
+            blank: 0,
+            partiallyFilled: 0,
+            unknown: 0,
+            notReached: 0,
+            skipped: [],
+            failed: [],
+            statuses: [],
+            text: 'Đã dừng: đề đã thay đổi.'
+          }).catch(() => {});
         }
       };
       (resuming ? readBotRun() : Promise.resolve(null))
         .then(resume => {
           if (resuming && !resume) throw new Error('Không tìm thấy phiên chạy trước của đề này để tiếp tục.');
-          return validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), true, false, { strict, allowBlank: Boolean(message.allowBlank) })
+          return validateDatabase(message.json || stagedDatabaseInput || databaseExportJson(), true, false, { strict: validationStrict, executionMode, allowBlank: Boolean(message.allowBlank) })
             .then(result => {
               if (!result.count) throw new Error('Database đáp án đang trống.');
               if (botRevision !== examRevision) throw new Error('Đã chuyển bài trong khi kiểm tra.');
-              runAutoBot({ strict, resume }).catch(failed);
+              runAutoBot({ executionMode, resume, runId, stopAt, questionTimeoutMs }).catch(failed);
               sendResponse({
                 ok: true,
+                runId,
+                executionMode,
+                validationMode,
                 resumedFrom: resume?.nextIndex || 1,
                 partial: result.partial,
                 count: result.count,
@@ -1488,7 +1778,11 @@
     }
 
     if (message?.action === 'OL_STOP_BOT') {
-      stopAutoBot();
+      if (message.runId && activeBotRun?.runId && message.runId !== activeBotRun.runId) {
+        sendResponse({ ok: true, ignored: true });
+        return false;
+      }
+      stopAutoBot(message.reason === 'deadline' ? 'deadline' : 'user');
       sendResponse({ ok: true });
       return false;
     }

@@ -277,6 +277,40 @@
     return tokens;
   }
 
+  // Merge a split decimal separator (MathML <mn>0</mn><mo>,</mo><mn>47</mn> or
+  // LaTeX 0,47) into one number only when the context is unambiguous: a comma
+  // right after an opening fence or comma separator belongs to a tuple,
+  // interval, function-argument list or comma list and must stay split.
+  function mergeDecimalItems(items) {
+    const out = [];
+    for (let i = 0; i < items.length; i++) {
+      const cur = items[i];
+      const sep = items[i + 1];
+      const next = items[i + 2];
+      const prev = out[out.length - 1];
+      const after = items[i + 3];
+      const afterNext = items[i + 4];
+      const blockedByPrev = sep?.v === ','
+        && prev?.t === 'symbol' && [',', '(', '[', '{'].includes(prev.v);
+      // A comma followed by another number separator (`,` or `.`) is a list
+      // separator: 1,2,3 or 1,2.3 (MathML splits 2.3 into 2 . 3).
+      const nextStartsDecimal = after?.t === 'symbol' && (after.v === ',' || after.v === '.')
+        && afterNext?.t === 'number';
+      if (cur?.t === 'number' && /^\d+$/.test(cur.v)
+          && sep?.t === 'symbol' && (sep.v === ',' || sep.v === '.')
+          && next?.t === 'number' && /^\d+$/.test(next.v)
+          && !blockedByPrev
+          && prev?.t !== 'number'
+          && !(sep.v === ',' && nextStartsDecimal)) {
+        out.push({ t: 'number', v: `${cur.v}.${next.v}` });
+        i += 2;
+        continue;
+      }
+      out.push(cur);
+    }
+    return out;
+  }
+
   function parseLatex(raw, plain = false) {
     const tokens = tokenize(raw);
     let pos = 0, depth = 0, plainMode = plain;
@@ -290,7 +324,7 @@
         if (peek().k === '{') {
           pos++;
           plainMode = false;
-          const value = sequence(() => peek()?.k === '}');
+          const value = sequence(() => peek()?.k === '}', true);
           if (peek()?.k !== '}') incomplete('Thiếu dấu }');
           if (value.t === 'row' && !value.items.length && !(allowEmptyBase && ['^', '_'].includes(tokens[pos + 1]?.k))) {
             incomplete('Đối số công thức trống');
@@ -331,6 +365,26 @@
       incomplete('Nhóm LaTeX bị cắt');
     }
 
+    function groupSpan(start = pos) {
+      if (tokens[start]?.k !== '{') return null;
+      let depth = 0;
+      for (let i = start; i < tokens.length; i++) {
+        if (tokens[i].k === '{') depth++;
+        else if (tokens[i].k === '}' && --depth === 0) return { end: i };
+      }
+      return null;
+    }
+
+    function groupIsEffectivelyEmpty(start, end) {
+      for (let i = start + 1; i < end; i++) {
+        const token = tokens[i];
+        if (token.k === '{' || token.k === '}') continue;
+        if (token.k === 'cmd' && NOOP_ZERO_COMMANDS.has(token.v)) continue;
+        return false;
+      }
+      return true;
+    }
+
     function atom(allowFence = true) {
       if (++depth > 128) fail('Công thức lồng quá sâu');
       try {
@@ -352,7 +406,15 @@
         if (token.k === 'vulgar') return { t: 'fraction', numerator: { t: 'number', v: vulgar[token.v][0] }, denominator: { t: 'number', v: vulgar[token.v][1] } };
         if (token.k === 'fn') return { t: 'function', v: token.v };
         if (plainMode && (token.k === '{' || token.k === '}')) return symbol(token.v);
-        if (token.k === '{') { pos--; return argument(true); }
+        if (token.k === '{') {
+          const span = groupSpan(pos - 1);
+          const scriptNext = ['^', '_', 'sup', 'sub'].includes(tokens[span ? span.end + 1 : -1]?.k);
+          if (span && !scriptNext && groupIsEffectivelyEmpty(pos - 1, span.end)) {
+            pos = span.end + 1;
+            return null;
+          }
+          pos--; return argument(true);
+        }
         if (token.k === 'char') {
           if (allowFence && ['(', '['].includes(token.v)) {
             const body = sequence(() => peek()?.k === 'char' && [')', ']'].includes(peek().v));
@@ -383,7 +445,27 @@
           return fenced(open, body, delimiter());
         }
         if (name === 'right') incomplete('Ngoặc right không có left');
-        if (NOOP_ZERO_COMMANDS.has(name)) return null;
+        if (NOOP_ZERO_COMMANDS.has(name)) {
+          // Font/style switches may carry an explicit group: \rm{  } (malformed
+          // API source) is a no-op, \rm{GB} unwraps to its contents.
+          if (peek()?.k === '{') {
+            const span = groupSpan();
+            const scriptNext = ['^', '_', 'sup', 'sub'].includes(tokens[span ? span.end + 1 : -1]?.k);
+            if (span && !scriptNext && groupIsEffectivelyEmpty(pos, span.end)) {
+              pos = span.end + 1;
+              return null;
+            }
+            if (span && ['rm', 'rmfamily', 'it', 'itshape', 'bf', 'sl', 'sf', 'tt',
+              'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle'].includes(name)) {
+              pos++;
+              const value = sequence(() => peek()?.k === '}', true);
+              if (peek()?.k !== '}') incomplete('Thiếu dấu }');
+              pos++;
+              return value;
+            }
+          }
+          return null;
+        }
         if (SKIP_ONE_ARG_COMMANDS.has(name)) {
           if (peek()?.k === '{') rawGroup();
           else if (peek()) pos++;
@@ -445,7 +527,7 @@
           const rows = [], cells = [];
           const flush = () => { rows.push(cells.splice(0)); };
           while (peek() && !(peek().k === 'cmd' && peek().v === 'end')) {
-            cells.push(sequence(() => peek()?.k === '&' || peek()?.k === 'break' || (peek()?.k === 'cmd' && peek()?.v === 'end')));
+            cells.push(sequence(() => peek()?.k === '&' || peek()?.k === 'break' || (peek()?.k === 'cmd' && peek()?.v === 'end'), true));
             if (peek()?.k === '&') { pos++; continue; }
             if (peek()?.k === 'break') { pos++; flush(); continue; }
           }
@@ -463,7 +545,7 @@
       }
     }
 
-    function sequence(stop = () => false) {
+    function sequence(stop = () => false, mergeDecimal = false) {
       const items = [];
       while (peek() && !stop()) {
         if (peek().k === 'prime') {
@@ -502,10 +584,10 @@
         const value = atom();
         if (value) items.push(value);
       }
-      return row(items);
+      return row(mergeDecimal ? mergeDecimalItems(items) : items);
     }
 
-    return latexDegrees(sequence());
+    return latexDegrees(sequence(() => false, true));
   }
 
   function markup(source, contentOnly = false) {
@@ -591,6 +673,8 @@
           if (body.t === 'row' && body.items.length === 2 && body.items[0].t === 'symbol'
               && body.items[0].v === '{' && body.items[1].t === 'table') body = fenced('{', body.items[1], null);
         }
+        if (body.t === 'row') body = row(mergeDecimalItems(body.items));
+        else if (body.t === 'fenced' && body.body?.t === 'row') body = { ...body, body: row(mergeDecimalItems(body.body.items)) };
         const variant = node.attrs.mathvariant;
         if (!variant || ['normal', 'italic'].includes(variant)) return body;
         const style = { 'double-struck': 'mathbb', bold: 'mathbf', script: 'mathcal', 'sans-serif': 'mathsf' }[variant];

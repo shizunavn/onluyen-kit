@@ -150,7 +150,7 @@ async function main() {
     const detail = await call(`/api/logs/${encodeURIComponent(logs.json.logs[0].name)}`);
     assert.equal(detail.status, 200);
     assert.equal(detail.json.rows.length, 2);
-    for (const key of ['accountAlias', 'url', 'testId', 'ok', 'skipped', 'reason', 'score', 'submitted', 'model']) {
+    for (const key of ['accountAlias', 'url', 'testId', 'ok', 'skipped', 'reason', 'score', 'submitted', 'model', 'partial', 'answered', 'blank', 'partiallyFilled', 'unknown', 'notReached', 'failedQuestions']) {
       assert.ok(key in detail.json.rows[0], `log row.${key} missing`);
     }
     const badName = await call('/api/logs/..%2Fpackage.json');

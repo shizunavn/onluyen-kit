@@ -30,11 +30,51 @@ const MATH_SCRIPTS = ['core/dom-utils.js', 'core/content-extract.js', 'core/matc
 const INJECT_SOURCE = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
 const DEFAULT_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
 
-function exportMatchReport(report) {
+function writeMatchReportEntry(entry) {
   const reportFile = path.join(ROOT, 'cache', 'onluyen-match-report.json');
-  fs.mkdirSync(path.dirname(reportFile), { recursive: true });
-  fs.writeFileSync(reportFile, JSON.stringify(report, null, 2));
-  console.error(`Báo cáo kiểm tra: ${reportFile}`);
+  try {
+    fs.mkdirSync(path.dirname(reportFile), { recursive: true });
+    let existing = { schemaVersion: 1, updatedAt: null, entries: [] };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+      if (parsed && Array.isArray(parsed.entries)) existing = parsed;
+      else if (parsed && typeof parsed === 'object') existing.entries = [parsed];
+    } catch (_error) { /* start a fresh aggregate */ }
+    existing.entries.push({ recordedAt: new Date().toISOString(), ...entry });
+    existing.entries = existing.entries.slice(-500);
+    existing.updatedAt = new Date().toISOString();
+    writeJsonFile(reportFile, existing);
+  } catch (_error) {
+    try { fs.writeFileSync(reportFile, JSON.stringify(entry, null, 2)); } catch (_ignored) {}
+  }
+}
+
+function exportMatchReport(report) {
+  writeMatchReportEntry(report);
+  console.error(`Báo cáo kiểm tra: ${path.join(ROOT, 'cache', 'onluyen-match-report.json')}`);
+}
+
+function appendRunMatchReport(result, accountCache) {
+  if (!result || (!result.partial && !(result.failed || []).length && !result.error)) return;
+  writeMatchReportEntry({
+    testId: testIdFromUrl(result.url || ''),
+    url: result.url || null,
+    accountKey: accountCache?.key ? accountCache.key.slice(0, 12) : null,
+    ok: !!result.ok,
+    skipped: !!result.skipped,
+    reason: result.reason || ('error' in result ? result.error : null),
+    partial: !!result.partial,
+    answered: result.answered ?? null,
+    blank: result.blank ?? null,
+    partiallyFilled: result.partiallyFilled ?? null,
+    unknown: result.unknown ?? null,
+    notReached: result.notReached ?? null,
+    processed: result.processed ?? null,
+    failed: result.failed || [],
+    submitted: result.submitted ?? null,
+    submittedUnknown: result.submittedUnknown ?? null,
+    runId: result.runId || null
+  });
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -430,34 +470,85 @@ function loadTestCache(testId) {
   return readJsonFile(cachePath('tests', `${testId}.json`), { answers: [], questions: [] });
 }
 
+function isBlankAnswerEntry(entry) {
+  return !!entry && typeof entry === 'object' && (entry.bo_trong === true || entry.blank === true);
+}
+
+function isPartialTfEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const type = String(entry.loai ?? entry.type ?? '').toUpperCase();
+  const ans = entry.dap_an ?? entry.answer;
+  if (type !== 'TF' || !ans || typeof ans !== 'object' || Array.isArray(ans)) return false;
+  return Object.keys(ans).length < 4;
+}
+
+function cacheEntryId(entry) {
+  const id = entry?.id ?? entry?.question_id ?? entry?.sourceId;
+  return id == null || String(id).trim() === '' ? null : String(id).replace(/^#/, '');
+}
+
+function cacheEntryFingerprint(entry) {
+  try {
+    return math.sourceFingerprint(entry?.math_content?.question || entry?.noi_dung_cau_hoi || entry?.question_text || '');
+  } catch (_error) {
+    return null;
+  }
+}
+
+const EMPTY_SOURCE_FINGERPRINT = JSON.stringify(['canonical', '']);
+
 function saveTestCache(testId, questions, answers, meta = {}) {
   if (!testId) return;
   const existing = loadTestCache(testId);
-  const historyComplete = meta.historyComplete !== undefined ? !!meta.historyComplete : existing.historyComplete;
+  const incomingQuestions = Array.isArray(questions) && questions.length ? questions : (existing.questions || []);
+  let examSignature = null;
+  try {
+    if (incomingQuestions.length) examSignature = math.signature(incomingQuestions);
+  } catch (_error) { examSignature = null; }
+  const sameExam = !existing.examSignature || !examSignature || existing.examSignature === examSignature;
+  const mergedAnswers = mergeAnswerLists(existing.answers || [], answers || []);
+  const historyComplete = meta.historyComplete !== undefined
+    ? (sameExam ? !!(meta.historyComplete || existing.historyComplete) : !!meta.historyComplete)
+    : existing.historyComplete;
   writeJsonFile(cachePath('tests', `${testId}.json`), {
     schemaVersion: 3,
     testId,
     updatedAt: new Date().toISOString(),
     ...(historyComplete !== undefined ? { historyComplete } : {}),
-    questions,
-    answers
+    ...(examSignature ? { examSignature } : {}),
+    questions: incomingQuestions,
+    answers: mergedAnswers
   });
 }
 
 function mergeAnswerLists(baseAnswers = [], incomingAnswers = []) {
-  const byKey = new Map();
-  const keyOf = entry => (entry?.id != null && String(entry.id).trim() !== '')
-    ? `id:${String(entry.id).replace(/^#/, '')}`
-    : `cau:${String(entry?.cau ?? '')}`;
+  const merged = [];
+  const findCompatible = entry => {
+    const id = cacheEntryId(entry);
+    const cau = Number(entry?.cau ?? entry?.q ?? entry?.number);
+    return merged.findIndex(existing => {
+      const existingId = cacheEntryId(existing);
+      if (id && existingId) return id === existingId;
+      const existingCau = Number(existing?.cau ?? existing?.q ?? existing?.number);
+      if (!Number.isFinite(cau) || cau <= 0 || existingCau !== cau) return false;
+      const fpA = cacheEntryFingerprint(entry), fpB = cacheEntryFingerprint(existing);
+      if (fpA && fpB && fpA !== fpB && fpA !== EMPTY_SOURCE_FINGERPRINT && fpB !== EMPTY_SOURCE_FINGERPRINT) return false;
+      return true;
+    });
+  };
   for (const entry of baseAnswers || []) {
-    if (!entry || typeof entry !== 'object') continue;
-    byKey.set(keyOf(entry), entry);
+    if (!entry || typeof entry !== 'object' || isBlankAnswerEntry(entry) || isPartialTfEntry(entry)) continue;
+    const index = findCompatible(entry);
+    if (index >= 0) merged[index] = entry;
+    else merged.push(entry);
   }
   for (const entry of incomingAnswers || []) {
-    if (!entry || typeof entry !== 'object') continue;
-    byKey.set(keyOf(entry), entry);
+    if (!entry || typeof entry !== 'object' || isBlankAnswerEntry(entry) || isPartialTfEntry(entry)) continue;
+    const index = findCompatible(entry);
+    if (index >= 0) merged[index] = entry;
+    else merged.push(entry);
   }
-  return [...byKey.values()].sort((a, b) => Number(a.cau || 0) - Number(b.cau || 0));
+  return merged.sort((a, b) => Number(a.cau || 0) - Number(b.cau || 0));
 }
 
 function accountCacheKey(username) {
@@ -594,7 +685,7 @@ function buildPrompt(questions, preparedSnapshot = null, options = {}) {
   }).prompt;
 }
 
-function validateAndEnrichAnswers(rawAnswers, questions) {
+function enrichAnswersStrict(rawAnswers, questions) {
   const snapshot = promptSnapshots.get(questions);
   const validation = math.validateExam(questions, rawAnswers, { snapshotId: snapshot?.id, snapshotSignature: snapshot?.signature, snapshotQuestions: snapshot?.questions });
   if (!validation.ok) throw Object.assign(new Error(validation.issues.map(i => `Câu ${i.number ?? '?'}: ${i.reason}`).join('\n')), { report: math.matchReport(validation, { cliVersion: require('../package.json').version }) });
@@ -663,6 +754,88 @@ function validateAndEnrichAnswers(rawAnswers, questions) {
       ...(Object.keys(choiceIds).length ? { id_cac_y: choiceIds } : {})
     };
   });
+}
+
+function enrichedAnswerSignature(question, enriched) {
+  if (!enriched) return null;
+  if (question.answerType === 'TF') {
+    const pairs = Object.entries(enriched.dap_an || {})
+      .map(([k, v]) => [String(k).toLowerCase(), String(v || '').trim()])
+      .sort((a, b) => a[0].localeCompare(b[0]));
+    return JSON.stringify(['TF', pairs]);
+  }
+  if (question.answerType === 'SHORT' || question.answerType === 'ESSAY') {
+    return JSON.stringify([question.answerType, String(enriched.dap_an ?? '').trim()]);
+  }
+  return JSON.stringify([
+    'MCQ',
+    enriched.dap_an ?? null,
+    enriched.id_dap_an == null ? null : String(enriched.id_dap_an),
+    enriched.math_content?.answer ? math.sourceFingerprint(enriched.math_content.answer) : null
+  ]);
+}
+
+function rawEntryMatchesQuestion(entry, question, snapshot) {
+  if (!entry || typeof entry !== 'object') return false;
+  const id = entry.id ?? entry.question_id ?? entry.sourceId;
+  if (id != null && String(id).trim() !== '') {
+    return question.sourceId != null && String(id).replace(/^#/, '') === String(question.sourceId).replace(/^#/, '');
+  }
+  const prompt = (math.hasSourceContent(entry.math_content?.question) ? entry.math_content.question : null)
+    || entry.noi_dung_cau_hoi || entry.question_text || entry.q_content;
+  if (math.hasSourceContent(prompt)) {
+    const live = question.math_content?.question || question.prompt;
+    return math.softCompare(prompt, live).status === 'equal' || contentExtract.exactSourceMatch(prompt, live);
+  }
+  return !!snapshot?.id && entry.snapshot_id === snapshot.id
+    && Number(entry.cau ?? entry.q ?? entry.number) === question.number;
+}
+
+// Per-question isolation: one bad/missing/conflicting entry only marks its own
+// question unresolved; verified siblings are kept.
+function validateAndEnrichAnswers(rawAnswers, questions) {
+  const snapshot = promptSnapshots.get(questions);
+  const verified = [];
+  const unresolved = [];
+  for (const question of questions || []) {
+    const candidates = (rawAnswers || []).filter(entry => rawEntryMatchesQuestion(entry, question, snapshot));
+    if (!candidates.length) {
+      unresolved.push({ number: question.number, phase: 'match', code: 'MISSING_ANSWER', reason: 'Không có đáp án khớp câu này trong dữ liệu nguồn.' });
+      continue;
+    }
+    const successes = [];
+    const failures = [];
+    const single = [question];
+    if (snapshot) promptSnapshots.set(single, snapshot);
+    for (const candidate of candidates) {
+      try {
+        const enriched = enrichAnswersStrict([candidate], single);
+        if (enriched.length === 1) successes.push(enriched[0]);
+        else failures.push({ code: 'MISSING_ANSWER', phase: 'match', reason: 'Không xác minh được đáp án cho câu này.' });
+      } catch (err) {
+        const issue = err.report?.issues?.find(i => i.number === question.number) || err.report?.issues?.[0];
+        failures.push({
+          code: issue?.code || 'VALIDATION_FAILED',
+          phase: issue?.phase || 'match',
+          reason: issue?.reason || err.message,
+          ...(issue?.diagnostic ? { diagnostic: issue.diagnostic } : {})
+        });
+      }
+    }
+    if (successes.length && !failures.length) {
+      const signature = enrichedAnswerSignature(question, successes[0]);
+      if (successes.every(entry => enrichedAnswerSignature(question, entry) === signature)) {
+        verified.push(successes[0]);
+      } else {
+        unresolved.push({ number: question.number, phase: 'match', code: 'MULTIPLE_MATCHES', reason: 'Nhiều đáp án hợp lệ nhưng mâu thuẫn cho cùng câu.' });
+      }
+    } else if (successes.length) {
+      unresolved.push({ number: question.number, phase: failures[0].phase, code: 'MULTIPLE_MATCHES', reason: `Dữ liệu nguồn mâu thuẫn cho câu này (${failures[0].reason})`, ...(failures[0].diagnostic ? { diagnostic: failures[0].diagnostic } : {}) });
+    } else {
+      unresolved.push({ number: question.number, phase: failures[0]?.phase || 'match', code: failures[0]?.code || 'VALIDATION_FAILED', reason: failures[0]?.reason || 'Không xác minh được đáp án.', ...(failures[0]?.diagnostic ? { diagnostic: failures[0].diagnostic } : {}) });
+    }
+  }
+  return { verified, unresolved };
 }
 
 function answerText(entry) {
@@ -740,31 +913,62 @@ function matchBankAnswers(questions, bankEntries) {
   }
   const matched = [];
   const missing = [];
+  const unresolved = [];
 
   for (const question of questions) {
     const promptMatches = byPrompt.get(math.sourceFingerprint(question.math_content?.question || question.prompt)) || [];
     const idMatches = question.sourceId ? byId.get(question.sourceId) || [] : [];
-    let chosenIdEntry = idMatches[0] || null;
+    let chosenEntry = null;
+    let chosenCandidate = null;
+    let conflict = null;
     if (idMatches.length > 1) {
       const evaluated = idMatches.map(candidate => validateBankCandidate(question, candidate));
       const valid = evaluated.filter(item => item.validation.ok && item.validation.mappings.length === 1);
       const signatures = new Set(valid.map(item => resolvedAnswerSignature(question, item.validation.mappings[0])));
       if (valid.length === idMatches.length && signatures.size === 1) {
-        chosenIdEntry = (valid.find(item => math.hasSourceContent(answerText(item.entry))) || valid[0]).entry;
+        chosenCandidate = (valid.find(item => math.hasSourceContent(answerText(item.entry))) || valid[0]);
+        chosenEntry = chosenCandidate.entry;
       } else {
-        const validation = math.validateExam([question], idMatches);
-        throw Object.assign(new Error(`Câu ${question.number}: nhiều đáp án cache cho cùng ID.`), { report: math.matchReport(validation) });
+        conflict = { number: question.number, phase: 'cache', code: 'MULTIPLE_MATCHES', reason: 'Nhiều đáp án cache mâu thuẫn cho cùng ID câu.' };
+      }
+    } else if (idMatches.length === 1) {
+      chosenEntry = idMatches[0];
+    }
+    if (!chosenEntry && !conflict) {
+      if (promptMatches.length === 1) chosenEntry = promptMatches[0];
+      else if (promptMatches.length > 1) {
+        conflict = { number: question.number, phase: 'cache', code: 'MULTIPLE_MATCHES', reason: 'Nhiều đáp án cache cùng khớp nội dung câu.' };
       }
     }
-    const entry = chosenIdEntry || (promptMatches.length === 1 ? promptMatches[0] : null);
-    if (!entry) {
+    if (conflict) {
+      unresolved.push(conflict);
       missing.push(question);
       continue;
     }
-    const candidate = validateBankCandidate(question, entry);
-    matched.push(...validateAndEnrichAnswers([candidate.entry], [question]));
+    if (!chosenEntry) {
+      missing.push(question);
+      continue;
+    }
+    const candidate = chosenCandidate || validateBankCandidate(question, chosenEntry);
+    const singleQuestion = [question];
+    const bankSnapshot = promptSnapshots.get(questions);
+    if (bankSnapshot) promptSnapshots.set(singleQuestion, bankSnapshot);
+    const detailed = validateAndEnrichAnswers([candidate.entry], singleQuestion);
+    const enriched = detailed.verified[0];
+    if (enriched) {
+      matched.push(enriched);
+    } else {
+      const failure = detailed.unresolved[0];
+      unresolved.push({
+        number: question.number,
+        phase: failure?.phase || 'cache',
+        code: failure?.code || 'CACHE_MISMATCH',
+        reason: failure?.reason || 'Đáp án cache không xác minh được cho câu này.'
+      });
+      missing.push(question);
+    }
   }
-  return { matched, missing };
+  return { matched, missing, unresolved };
 }
 
 // Difficulty source order: valid cache -> difficulty already present in the
@@ -1608,20 +1812,82 @@ async function prepareExam(page, options = {}) {
 }
 
 async function runAnswers(page, answers, totalQuestions, strict = true, options = {}) {
-  const allowBlank = Boolean(options.allowBlank);
-  const loaded = await sendToContent(page, { action: 'OL_LOAD_DATABASE', json: answers, strict, allowBlank });
-  if (!loaded?.ok || loaded.count !== totalQuestions) throw Object.assign(new Error(loaded?.error || `Chỉ nạp được ${loaded?.count || 0}/${totalQuestions} đáp án.`), { report: loaded?.report });
-  await sendToContent(page, { action: 'OL_START_BOT', strict, allowBlank });
-  await page.waitForFunction(() => {
-    if (window.__BOT_RUNNING__) return false;
-    return window.__CLI_RUNTIME_MESSAGES__.some(message => message.action === 'BOT_DONE' || message.action === 'BOT_ERROR');
-  }, { timeout: Math.max(90000, totalQuestions * 18000) });
-  const state = await page.evaluate(() => ({
-    done: window.__CLI_RUNTIME_MESSAGES__.find(message => message.action === 'BOT_DONE') || null,
-    error: window.__CLI_RUNTIME_MESSAGES__.find(message => message.action === 'BOT_ERROR') || null
-  }));
-  if (state.error) throw Object.assign(new Error(state.error.error || 'Bot điền đáp án gặp lỗi.'), { report: state.error.report });
-  if (!state.done || state.done.completed !== totalQuestions) throw new Error(`Bot chỉ hoàn thành ${state.done?.completed || 0}/${totalQuestions} câu.`);
+  const allowBlank = Boolean(options.allowBlank) || (answers || []).some(entry => entry?.bo_trong || entry?.blank);
+  const runId = options.runId || `cli-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const stopAt = Number.isFinite(options.stopAt) ? options.stopAt : null;
+  const validationMode = options.validationMode || (strict ? 'strict' : 'bestEffort');
+  const executionMode = options.executionMode || 'bestEffort';
+  const loaded = await sendToContent(page, {
+    action: 'OL_LOAD_DATABASE', json: answers, strict, validationMode, executionMode, allowBlank, runId
+  });
+  if (!loaded?.ok) throw Object.assign(new Error(loaded?.error || 'Không nạp được đáp án.'), { report: loaded?.report });
+  if (strict && loaded.count !== totalQuestions) {
+    throw Object.assign(new Error(loaded?.error || `Chỉ nạp được ${loaded?.count || 0}/${totalQuestions} đáp án.`), { report: loaded?.report });
+  }
+  await sendToContent(page, {
+    action: 'OL_START_BOT', strict, allowBlank, runId, stopAt,
+    validationMode, executionMode, questionTimeoutMs: options.questionTimeoutMs
+  });
+  const readState = () => page.evaluate(rid => {
+    const messages = window.__CLI_RUNTIME_MESSAGES__ || [];
+    const pick = action => [...messages].reverse().find(m => m.action === action && (m.runId === rid || m.runId == null));
+    const lastRun = window.__ONLUYEN_LAST_BOT_RUN__;
+    return {
+      done: pick('BOT_DONE') || null,
+      error: pick('BOT_ERROR') || null,
+      lastRun: lastRun && lastRun.runId === rid ? lastRun : null
+    };
+  }, runId).catch(() => null);
+  const overallTimeout = Math.max(90000, (totalQuestions || 0) * 18000);
+  const waitTimeout = stopAt
+    ? Math.max(15000, Math.min(overallTimeout + 300000, stopAt - Date.now() + 25000))
+    : overallTimeout;
+  let state = null;
+  try {
+    await page.waitForFunction(rid => {
+      if (window.__BOT_RUNNING__) return false;
+      return (window.__CLI_RUNTIME_MESSAGES__ || []).some(m => (m.action === 'BOT_DONE' || m.action === 'BOT_ERROR') && (m.runId === rid || m.runId == null));
+    }, { timeout: waitTimeout, polling: 250 }, runId);
+    state = await readState();
+  } catch (_timeout) {
+    state = await readState();
+  }
+  if (!state?.done && !state?.error) {
+    // Watchdog: the bot should have stopped at stopAt. Ask it to stop, allow a
+    // short grace period, then fall back to this run's persisted progress.
+    try { await sendToContent(page, { action: 'OL_STOP_BOT', runId, reason: 'deadline' }); } catch (_error) {}
+    try {
+      await page.waitForFunction(rid => (window.__CLI_RUNTIME_MESSAGES__ || []).some(m => (m.action === 'BOT_DONE' || m.action === 'BOT_ERROR') && (m.runId === rid || m.runId == null)), { timeout: 5000, polling: 200 }, runId);
+    } catch (_error) {}
+    state = await readState();
+  }
+  if (state?.error) throw Object.assign(new Error(state.error.error || 'Bot điền đáp án gặp lỗi.'), { report: state.error.report });
+  const done = state?.done;
+  const source = done || state?.lastRun;
+  if (!source) throw new Error('Bot không phản hồi và không có tiến độ đã lưu của lượt chạy này.');
+  const answered = source.answered ?? source.completed ?? 0;
+  const blank = source.blank ?? 0;
+  return {
+    runId,
+    ok: true,
+    total: source.total ?? totalQuestions,
+    processed: source.processed ?? ((source.total ?? totalQuestions) - (source.notReached ?? 0)),
+    answered,
+    blank,
+    blankForced: source.blankForced ?? 0,
+    blankPlanned: source.blankPlanned ?? 0,
+    partiallyFilled: source.partiallyFilled ?? 0,
+    unknown: source.unknown ?? 0,
+    notReached: source.notReached ?? 0,
+    completed: source.completed ?? answered + blank,
+    partial: Boolean(source.partial ?? ((source.failed || []).length > 0 || (source.skipped || []).length > 0 || (source.blankForced || 0) > 0 || (source.partiallyFilled || 0) > 0 || (source.unknown || 0) > 0 || (source.notReached || 0) > 0)),
+    stopped: Boolean(source.stopped || !done),
+    stopReason: source.stopReason || (!done ? (stopAt && Date.now() >= stopAt ? 'deadline' : 'unresponsive') : null),
+    skipped: source.skipped || [],
+    failed: source.failed || [],
+    statuses: source.statuses || [],
+    submitted: false
+  };
 }
 
 async function submitTest(page) {
@@ -2196,7 +2462,7 @@ async function processTest(page, url, context) {
   }
 
   const timeSettings = context.submissionTargets?.time;
-  const examDuration = timeSettings && !isExportOnlyPrompt(context) ? await targets.readExamDuration(page) : null;
+  const examDuration = !isExportOnlyPrompt(context) ? await targets.readExamDuration(page) : null;
   if (timeSettings && !isExportOnlyPrompt(context)) context.assignmentList ??= targets.readAssignmentList(page);
   const assignment = context.assignmentList ? targets.assignmentTiming(await context.assignmentList, testId) : null;
   let entry;
@@ -2231,6 +2497,27 @@ async function processTest(page, url, context) {
     if (timePlan.adjusted) log('  Đã điều chỉnh mốc nộp theo giới hạn thời gian của đề.');
   }
 
+  // The real deadline matters even without a submit schedule: derive it from
+  // the on-page clock / exam duration so filling still stops safely in time.
+  let deadlineAt = timePlan?.deadlineAt ?? null;
+  if (!timePlan && !isExportOnlyPrompt(context)) {
+    const observedAt = Date.now();
+    const remainingSeconds = await targets.readRemainingSeconds(page).catch(() => null);
+    const deadlineCandidates = [];
+    if (remainingSeconds != null) deadlineCandidates.push(observedAt + remainingSeconds * 1000);
+    if (examDuration && entry.fresh) deadlineCandidates.push(entry.enteredAt + examDuration * 1000);
+    if (context.assignmentList) {
+      try {
+        const listedTiming = targets.assignmentTiming(await context.assignmentList, testId);
+        if (listedTiming?.expiresAt) deadlineCandidates.push(listedTiming.expiresAt);
+      } catch (_error) {}
+    }
+    deadlineAt = deadlineCandidates.length ? Math.min(...deadlineCandidates) : null;
+  }
+  const stopCandidates = [timePlan?.selectedAt ?? null, deadlineAt != null ? deadlineAt - targets.CONFIRMATION_BUFFER_MS : null]
+    .filter(Number.isFinite);
+  const stopAt = timePlan?.stopAt ?? (stopCandidates.length ? Math.min(...stopCandidates) : null);
+
   // The browser driver owns the complete source snapshot. Prompt generation,
   // JSON import and execution all reuse it, including DOM-only questions.
   const prepared = await prepareExam(page);
@@ -2245,11 +2532,25 @@ async function processTest(page, url, context) {
   let exportedEarly = null;
   let difficultyResult = null;
   let model = null;
-  const answers = await solveCoordinator.runExclusive(testId, async () => {
+  const unresolvedReasons = new Map();
+  const noteUnresolved = list => {
+    for (const item of list || []) {
+      if (item && item.number != null && !unresolvedReasons.has(item.number)) {
+        unresolvedReasons.set(item.number, {
+          number: item.number,
+          phase: item.phase || 'match',
+          code: item.code || 'UNVERIFIED',
+          reason: item.reason || 'Chưa xác minh được đáp án.'
+        });
+      }
+    }
+  };
+  const solveOutcome = await solveCoordinator.runExclusive(testId, async () => {
     const rawSolvedEntries = [];
     const freshTestCache = loadTestCache(testId);
     let availableAnswers = context.answerBank.concat(freshTestCache.answers || [], historyAnswers);
     let bank = matchBankAnswers(questions, availableAnswers);
+    noteUnresolved(bank.unresolved);
     if (bank.matched.length && bank.matched.length < questions.length) {
       log(`  Cache/Answer bank khớp ${bank.matched.length}/${questions.length} câu; còn thiếu ${bank.missing.length} câu.`);
     }
@@ -2304,83 +2605,184 @@ async function processTest(page, url, context) {
         if (pasted?.length) {
           rawSolvedEntries.push(...pasted);
           promptSnapshots.set(bank.missing, snapshot);
-          const enrichedPasted = validateAndEnrichAnswers(pasted, bank.missing);
-          availableAnswers = availableAnswers.concat(enrichedPasted);
+          const detailedPasted = validateAndEnrichAnswers(pasted, bank.missing);
+          noteUnresolved(detailedPasted.unresolved);
+          availableAnswers = availableAnswers.concat(detailedPasted.verified);
           bank = matchBankAnswers(questions, availableAnswers);
+          noteUnresolved(bank.unresolved);
           resolved = bank.matched;
           log(`  JSON từ AI bên ngoài khớp ${questions.length - bank.missing.length}/${questions.length} câu.`);
         }
         if (bank.missing.length) {
-          throw new Error(`Chế độ prompt còn thiếu ${bank.missing.length} câu chưa có đáp án. Prompt đã lưu tại: ${promptInfo.promptFile}`);
+          log(`  Cảnh báo: chế độ prompt còn thiếu ${bank.missing.length} câu chưa có đáp án; các câu đó sẽ bỏ trống (prompt đã lưu tại: ${promptInfo.promptFile}).`);
+          noteUnresolved(bank.missing.map(q => ({ number: q.number, phase: 'prompt', code: 'MISSING_ANSWER', reason: 'Chưa có đáp án từ JSON dán ngoài.' })));
         }
       } else {
         if (!context.apiKeys.length) {
           const key = process.env.GEMINI_API_KEY || await stdinLock.runExclusive('__stdin__', () => askHidden('Gemini API key (không lưu): '));
           if (key) context.apiKeys.push(key);
         }
-        if (!context.apiKeys.length) throw new Error(`Thiếu đáp án cho ${bank.missing.length} câu và chưa có Gemini API key.`);
-        log(`  Answer bank khớp ${bank.matched.length}/${questions.length}; gửi ${bank.missing.length} câu còn lại cho Gemini...`);
-        const prompt = buildPrompt(bank.missing, snapshot, { includeDifficulty: Boolean(context.submissionTargets?.score) });
-        const parts = math.splitPrompt(prompt);
-        const solvedAnswers = [];
-        for (let partIndex = 0; partIndex < parts.length; partIndex++) {
-          const part = parts[partIndex];
-          const numbers = [...part.matchAll(/^=== CÂU (\d+) ===/gm)].map(match => Number(match[1]));
-          const batch = bank.missing.filter(q => numbers.includes(q.number));
-          const solved = await callGemini(context.apiKeys, context.models, part, batch, {
-            timeoutMs: context.apiTimeoutMs,
-            batchLabel: parts.length > 1 ? `batch ${partIndex + 1}/${parts.length} (${batch.length} câu)` : `${batch.length} câu`
-          });
-          model = solved.model;
-          if (solved.imageCount) log(`  Đã gửi kèm ${solved.imageCount} ảnh cho Gemini.`);
-          solvedAnswers.push(...solved.answers);
+        if (!context.apiKeys.length) {
+          log(`  Cảnh báo: thiếu đáp án cho ${bank.missing.length} câu và chưa có Gemini API key; các câu đó sẽ bỏ trống.`);
+          noteUnresolved(bank.missing.map(q => ({ number: q.number, phase: 'solve', code: 'NO_API_KEY', reason: 'Chưa có Gemini API key.' })));
+        } else {
+          log(`  Answer bank khớp ${bank.matched.length}/${questions.length}; gửi ${bank.missing.length} câu còn lại cho Gemini...`);
+          const prompt = buildPrompt(bank.missing, snapshot, { includeDifficulty: Boolean(context.submissionTargets?.score) });
+          const parts = math.splitPrompt(prompt);
+          const solvedAnswers = [];
+          for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+            const part = parts[partIndex];
+            const numbers = [...part.matchAll(/^=== CÂU (\d+) ===/gm)].map(match => Number(match[1]));
+            const batch = bank.missing.filter(q => numbers.includes(q.number));
+            try {
+              const solved = await callGemini(context.apiKeys, context.models, part, batch, {
+                timeoutMs: context.apiTimeoutMs,
+                batchLabel: parts.length > 1 ? `batch ${partIndex + 1}/${parts.length} (${batch.length} câu)` : `${batch.length} câu`
+              });
+              model = solved.model;
+              if (solved.imageCount) log(`  Đã gửi kèm ${solved.imageCount} ảnh cho Gemini.`);
+              solvedAnswers.push(...solved.answers);
+            } catch (err) {
+              log(`  Cảnh báo: batch ${partIndex + 1}/${parts.length} lỗi (${err.message}); các câu trong batch này sẽ bỏ trống.`);
+              noteUnresolved(batch.map(q => ({ number: q.number, phase: 'solve', code: 'SOLVE_BATCH_FAILED', reason: err.message })));
+            }
+          }
+          rawSolvedEntries.push(...solvedAnswers);
+          const detailedSolved = validateAndEnrichAnswers(solvedAnswers, bank.missing);
+          noteUnresolved(detailedSolved.unresolved);
+          resolved = resolved.concat(detailedSolved.verified);
         }
-        rawSolvedEntries.push(...solvedAnswers);
-        resolved = resolved.concat(validateAndEnrichAnswers(solvedAnswers, bank.missing));
       }
     } else {
       log('  Cache/Answer bank đã khớp toàn bộ câu theo ID/nội dung.');
     }
 
     resolved.sort((a, b) => a.cau - b.cau);
-    const verified = math.validateExam(questions, resolved, { snapshotId: snapshot.id, snapshotSignature: snapshot.signature });
-    if (!verified.ok) throw Object.assign(new Error('Không xác minh được toàn bộ đáp án.'), { report: math.matchReport(verified) });
+    const verified = math.validateExam(questions, resolved, {
+      snapshotId: snapshot.id, snapshotSignature: snapshot.signature, mode: 'bestEffort'
+    });
+    const verifiedAnswers = verified.mappings.map(mapping => mapping.entry);
+    for (const issue of verified.issues) {
+      if (issue.number != null) {
+        noteUnresolved([{ number: issue.number, phase: issue.phase || 'match', code: issue.code, reason: issue.reason }]);
+      }
+    }
+    for (const skippedItem of verified.skipped || []) {
+      if (!unresolvedReasons.has(skippedItem.number)) {
+        noteUnresolved([{ number: skippedItem.number, phase: 'match', code: skippedItem.code || 'MISSING_ANSWER', reason: skippedItem.reason || 'Chưa xác minh được đáp án.' }]);
+      }
+    }
     if (context.submissionTargets?.score) {
       context.tokenBudget ||= createTokenBudget();
-      difficultyResult = await resolveQuestionDifficulties({
-        questions,
-        testId,
-        context,
-        rawEntries: rawSolvedEntries.concat(availableAnswers),
-        log
-      });
+      try {
+        difficultyResult = await resolveQuestionDifficulties({
+          questions,
+          testId,
+          context,
+          rawEntries: rawSolvedEntries.concat(availableAnswers),
+          log
+        });
+      } catch (err) {
+        log(`  Cảnh báo: độ khó không xác định được (${err.message}); kế hoạch điểm dùng trọng số API/trung tính.`);
+      }
       if (difficultyResult) {
         const d = difficultyResult.difficulty;
         log(`  Độ khó: phủ ${Math.round(d.coverage * 100)}% (nguồn: ${d.source})${d.degraded ? ' — một phần dùng trọng số suy ra/trung tính' : ''}.`);
       }
     }
-    saveTestCache(testId, questions, resolved);
-    log(`  Đã cache ${resolved.length} đáp án cho bài ${testId || url}.`);
-    return resolved;
+    saveTestCache(testId, questions, verifiedAnswers);
+    log(`  Đã cache ${verifiedAnswers.length} đáp án cho bài ${testId || url}.`);
+    return { answers: verifiedAnswers };
   });
 
   if (exportedEarly) return exportedEarly;
 
-  let runPayload = answers;
-  let planAllowsBlank = false;
+  const answers = solveOutcome.answers || [];
+  const questionByNumber = new Map(questions.map(q => [q.number, q]));
+  const forcedBlankEntry = (question, reasonInfo = {}) => ({
+    cau: question.number,
+    ...(question.sourceId ? { id: question.sourceId } : {}),
+    loai: question.answerType,
+    snapshot_id: snapshot.id,
+    noi_dung_cau_hoi: question.prompt,
+    math_content: { version: 1, question: question.math_content?.question || math.metadata(question.prompt) },
+    bo_trong: true,
+    blank_reason: reasonInfo.reason || 'Chưa xác minh được đáp án cho câu này.',
+    blank_phase: reasonInfo.phase || 'match',
+    blank_code: reasonInfo.code || 'UNVERIFIED'
+  });
+  const verifiedByNumber = new Map(answers.map(entry => [entry.cau, entry]));
+  const forcedNumbers = new Set();
+  for (const q of questions) {
+    if (!verifiedByNumber.has(q.number)) {
+      forcedNumbers.add(q.number);
+      if (!unresolvedReasons.has(q.number)) {
+        unresolvedReasons.set(q.number, { number: q.number, phase: 'match', code: 'MISSING_ANSWER', reason: 'Không có đáp án đã xác minh cho câu này.' });
+      }
+    }
+  }
+  let payload = questions.map(q => verifiedByNumber.get(q.number) || forcedBlankEntry(q, unresolvedReasons.get(q.number)));
+  const payloadCheckOptions = { snapshotId: snapshot.id, snapshotSignature: snapshot.signature, allowBlank: true };
+  let payloadCheck = math.validateExam(questions, payload, payloadCheckOptions);
+  let downgradeRounds = 0;
+  while (!payloadCheck.ok && downgradeRounds <= questions.length) {
+    downgradeRounds++;
+    const badNumbers = [...new Set(payloadCheck.issues.map(issue => issue.number).filter(n => n != null))];
+    let changed = false;
+    for (const n of badNumbers) {
+      const idx = payload.findIndex(entry => entry.cau === n);
+      const question = questionByNumber.get(n);
+      if (idx < 0 || !question || payload[idx].bo_trong) continue;
+      const issue = payloadCheck.issues.find(i => i.number === n);
+      const reasonInfo = { phase: issue?.phase || 'match', code: issue?.code || 'VALIDATION_FAILED', reason: issue?.reason || 'Không vượt qua kiểm tra Strict.' };
+      unresolvedReasons.set(n, { number: n, ...reasonInfo });
+      forcedNumbers.add(n);
+      payload[idx] = forcedBlankEntry(question, reasonInfo);
+      changed = true;
+    }
+    if (!changed) break;
+    payloadCheck = math.validateExam(questions, payload, payloadCheckOptions);
+  }
+  const unresolvedList = [...forcedNumbers].sort((a, b) => a - b).map(n => ({
+    ...(unresolvedReasons.get(n) || { number: n, phase: 'match', code: 'UNVERIFIED', reason: 'Chưa xác minh được đáp án.' }),
+    number: n,
+    status: 'BLANK_FORCED'
+  }));
+  if (!payloadCheck.ok) {
+    const reason = `Không tạo được payload hợp lệ: ${payloadCheck.issues.slice(0, 3).map(i => `Câu ${i.number ?? '?'}: ${i.reason}`).join('; ')}`;
+    log(`  LỖI: ${reason}`);
+    return { url, ok: false, error: reason, partial: true, answered: 0, blank: questions.length, failed: unresolvedList, submissionPlan, finalUrl: page.url() };
+  }
+  if (!answers.length) {
+    const reason = 'Không có đáp án nguồn nào được xác minh; không nộp bài.';
+    log(`  SKIP: ${reason}`);
+    return { url, ok: true, skipped: true, reason, partial: true, answered: 0, blank: questions.length, processed: questions.length, notReached: 0, failed: unresolvedList, submissionPlan, finalUrl: page.url() };
+  }
+  if (unresolvedList.length) {
+    log(`  Cảnh báo: ${unresolvedList.length} câu chưa xác minh được sẽ bỏ trống: ${unresolvedList.map(u => `Câu ${u.number} (${u.code}: ${u.reason})`).join('; ')}`);
+  }
+
+  let runPayload = payload;
+  let planAllowsBlank = payload.some(entry => entry.bo_trong);
   const scoreSettings = context.submissionTargets?.score;
   if (scoreSettings) {
-    const scorePlan = targets.planScoreAnswers(questions, answers, snapshot, scoreSettings, Math.random, {
-      difficulties: difficultyResult?.byNumber,
-      allowBlank: true
-    });
+    let scorePlan = null;
+    try {
+      scorePlan = targets.planScoreAnswers(questions, payload, snapshot, scoreSettings, Math.random, {
+        difficulties: difficultyResult?.byNumber,
+        allowBlank: true,
+        forcedBlankQuestions: [...forcedNumbers]
+      });
+    } catch (err) {
+      log(`  Cảnh báo: lập kế hoạch điểm mục tiêu lỗi (${err.message}); dùng payload gốc đã xác minh kèm câu bỏ trống bắt buộc.`);
+    }
     if (!scorePlan) {
       const missingWeights = questions.filter(q => !Number.isFinite(q.maxScore)).map(q => q.number);
       const reason = missingWeights.length
         ? `Chưa tính được điểm mục tiêu: thiếu trọng số câu ${missingWeights.join(', ')}.`
         : 'Chưa tính được điểm mục tiêu với loại đề hoặc lựa chọn hiện tại.';
-      log(`  Cảnh báo: ${reason}`);
-      if (context.submit) return { url, ok: true, skipped: true, reason, submissionPlan, finalUrl: page.url() };
+      log(`  Cảnh báo: ${reason} Dùng payload gốc đã xác minh.`);
+      submissionPlan.scorePlanFallback = true;
     } else {
       submissionPlan.estimatedScore = scorePlan.estimate;
       submissionPlan.estimatedScoreMin = scorePlan.estimatedScoreMin;
@@ -2398,69 +2800,141 @@ async function processTest(page, url, context) {
       if (scorePlan.adjusted) log('  Đã chọn mức điểm khả thi gần mục tiêu nhất.');
       if (context.submit) {
         runPayload = scorePlan.payload;
-        planAllowsBlank = Boolean(scorePlan.blankQuestions?.length);
+        planAllowsBlank = true;
       }
     }
   }
   const planFields = Object.keys(submissionPlan).length ? { submissionPlan } : {};
-  await runAnswers(page, runPayload, questions.length, true, { allowBlank: planAllowsBlank });
-  log(`  Đã điền và xác nhận ${questions.length}/${questions.length} câu.`);
+  const botResult = await runAnswers(page, runPayload, questions.length, true, {
+    allowBlank: planAllowsBlank,
+    stopAt,
+    validationMode: 'strict',
+    executionMode: 'bestEffort'
+  });
+  const botFields = {
+    partial: botResult.partial,
+    answered: botResult.answered,
+    blank: botResult.blank,
+    partiallyFilled: botResult.partiallyFilled,
+    unknown: botResult.unknown,
+    notReached: botResult.notReached,
+    processed: botResult.processed,
+    failed: botResult.failed
+  };
+  log(`  Đã điền: trả lời ${botResult.answered}/${questions.length}, bỏ trống ${botResult.blank}, điền dở ${botResult.partiallyFilled}, chưa xác minh ${botResult.unknown}, chưa tới ${botResult.notReached}.`);
+  if (botResult.stopped && botResult.stopReason === 'user') {
+    log('  SKIP: đã dừng theo yêu cầu; không nộp bài.');
+    return { url, ok: true, skipped: true, reason: 'user-stopped', ...botFields, ...planFields, finalUrl: page.url() };
+  }
+  if (botResult.stopReason === 'exam-changed') {
+    return { url, ok: false, error: 'Đề đã thay đổi trong lúc làm bài; không nộp bài.', ...botFields, ...planFields, finalUrl: page.url() };
+  }
+  if (botResult.stopReason === 'unresponsive') {
+    return { url, ok: false, error: 'Bot không phản hồi; không nộp bài.', ...botFields, ...planFields, finalUrl: page.url() };
+  }
+  if (scoreSettings && submissionPlan.estimatedScore != null) {
+    const plannedAnswered = runPayload.filter(entry => !entry.bo_trong).length;
+    if (botResult.answered < plannedAnswered) {
+      log(`  Cảnh báo: điền DOM đạt ${botResult.answered}/${plannedAnswered} câu dự kiến; ước lượng điểm không còn chắc chắn.`);
+      submissionPlan.estimatedScore = null;
+      submissionPlan.scoreConfidence = 'invalidated';
+      submissionPlan.scoreNote = 'DOM fill differed from the planned payload';
+    }
+  }
 
   if (context.submit) {
-    if (timePlan) {
-      const filledPath = page.url();
-      const stillActive = async () => !page.isClosed() && page.url() === filledPath
-        && await page.evaluate(() => [...document.querySelectorAll('button, a')].some(node =>
-          /^nộp\s*bài$/i.test(node.innerText?.trim()) && node.getClientRects().length > 0)).catch(() => false);
-      if (Date.now() < timePlan.selectedAt) log('  Đang chờ đến mốc nộp dự kiến.');
-      await context.releaseWork?.();
-      if (!await targets.waitToSubmit(page, timePlan, stillActive)) {
-        const reason = 'Đề đã hết hạn hoặc không còn ở màn hình nộp bài.';
-        log(`  SKIP: ${reason}`);
-        return { url, ok: true, skipped: true, reason, ...planFields, finalUrl: page.url() };
-      }
+    if (!(botResult.answered > 0)) {
+      const reason = 'Không có câu nào được trang xác nhận đã trả lời; không nộp bài.';
+      log(`  SKIP: ${reason}`);
+      return { url, ok: true, skipped: true, reason, ...botFields, ...planFields, finalUrl: page.url() };
     }
-    const submittedAt = await submitTest(page);
-    if (timePlan) submissionPlan.elapsedSeconds = Math.round((submittedAt - timePlan.startedAt) / 1000);
-    const postSubmit = await readPostSubmitResult(page, { testId });
-    const score = postSubmit.score;
-    markAccountCompleted(context.accountCache, testId, { score, url });
-    const currentCache = loadTestCache(testId);
-    const historyUrl = historyUrlForTest(url);
-    if (historyUrl && !postSubmit.gradingPending && currentCache.historyComplete !== true) {
-      try {
-        const verifiedHistory = await extractHistoryAnswersFromPage(page, historyUrl, {
-          timeoutMs: 12000,
-          skipGotoIfReady: true
-        });
-        if (verifiedHistory?.length) {
-          const merged = mergeAnswerLists(answers, verifiedHistory);
-          saveTestCache(testId, questions, merged, { historyComplete: currentCache.historyComplete });
-        }
-      } catch (_historySyncError) {}
-    }
-    if (score !== null) {
-      log(`  Đã nộp bài và thấy trang Kết quả: ${score} điểm.`);
-    } else if (postSubmit.gradingPending) {
-      log('  Đã nộp bài thành công (Onluyen đang chấm điểm).');
-    } else {
-      log('  Đã nộp bài và thấy trang Kết quả.');
-    }
-    return {
-      url,
-      ok: true,
-      questions: questions.length,
-      submitted: true,
-      score,
-      ...planFields,
-      ...(postSubmit.gradingPending ? { gradingPending: true } : {}),
-      model,
-      finalUrl: page.url()
+    let submitStarted = false;
+    const submitOnce = async () => {
+      if (submitStarted) return null;
+      submitStarted = true;
+      return submitTest(page);
     };
+    const safeFinalUrl = () => {
+      try { return page.url(); } catch (_error) { return null; }
+    };
+    try {
+      if (timePlan) {
+        const filledPath = page.url();
+        const stillActive = async () => !page.isClosed() && page.url() === filledPath
+          && await page.evaluate(() => [...document.querySelectorAll('button, a')].some(node =>
+            /^nộp\s*bài$/i.test(node.innerText?.trim()) && node.getClientRects().length > 0)).catch(() => false);
+        if (Date.now() < timePlan.selectedAt) log('  Đang chờ đến mốc nộp dự kiến.');
+        await context.releaseWork?.();
+        if (!await targets.waitToSubmit(page, { ...timePlan, stopAt }, stillActive)) {
+          const reason = 'Đề đã hết hạn hoặc không còn ở màn hình nộp bài.';
+          log(`  SKIP: ${reason}`);
+          return { url, ok: true, skipped: true, reason, ...botFields, ...planFields, finalUrl: page.url() };
+        }
+      } else {
+        if (deadlineAt !== null && Date.now() >= deadlineAt) {
+          const reason = 'Đề đã hết hạn; không nộp bài.';
+          log(`  SKIP: ${reason}`);
+          return { url, ok: true, skipped: true, reason, ...botFields, ...planFields, finalUrl: page.url() };
+        }
+        const filledPath = page.url();
+        const canSubmit = !page.isClosed() && page.url() === filledPath
+          && await page.evaluate(() => [...document.querySelectorAll('button, a')].some(node =>
+            /^nộp\s*bài$/i.test(node.innerText?.trim()) && node.getClientRects().length > 0)).catch(() => false);
+        if (!canSubmit) {
+          const reason = 'Không còn ở màn hình nộp bài.';
+          log(`  SKIP: ${reason}`);
+          return { url, ok: true, skipped: true, reason, ...botFields, ...planFields, finalUrl: page.url() };
+        }
+      }
+      const submittedAt = await submitOnce();
+      if (submittedAt === null) {
+        return { url, ok: true, skipped: true, reason: 'submit-already-started', ...botFields, ...planFields, finalUrl: safeFinalUrl() };
+      }
+      if (timePlan) submissionPlan.elapsedSeconds = Math.round((submittedAt - timePlan.startedAt) / 1000);
+      const postSubmit = await readPostSubmitResult(page, { testId });
+      const score = postSubmit.score;
+      markAccountCompleted(context.accountCache, testId, { score, url });
+      const currentCache = loadTestCache(testId);
+      const historyUrl = historyUrlForTest(url);
+      if (historyUrl && !postSubmit.gradingPending && currentCache.historyComplete !== true) {
+        try {
+          const verifiedHistory = await extractHistoryAnswersFromPage(page, historyUrl, {
+            timeoutMs: 12000,
+            skipGotoIfReady: true
+          });
+          if (verifiedHistory?.length) {
+            const merged = mergeAnswerLists(answers, verifiedHistory);
+            saveTestCache(testId, questions, merged, { historyComplete: currentCache.historyComplete });
+          }
+        } catch (_historySyncError) {}
+      }
+      if (score !== null) {
+        log(`  Đã nộp bài và thấy trang Kết quả: ${score} điểm.`);
+      } else if (postSubmit.gradingPending) {
+        log('  Đã nộp bài thành công (Onluyen đang chấm điểm).');
+      } else {
+        log('  Đã nộp bài và thấy trang Kết quả.');
+      }
+      return {
+        url,
+        ok: true,
+        questions: questions.length,
+        submitted: true,
+        score,
+        ...botFields,
+        ...planFields,
+        ...(postSubmit.gradingPending ? { gradingPending: true } : {}),
+        model,
+        finalUrl: page.url()
+      };
+    } catch (err) {
+      log(`  LỖI nộp bài chưa xác nhận: ${err.message}`);
+      return { url, ok: false, error: err.message, submittedUnknown: true, ...botFields, ...planFields, finalUrl: safeFinalUrl() };
+    }
   } else {
     log('  Dry-run: đã điền xong, chưa nộp bài.');
   }
-  return { url, ok: true, questions: questions.length, submitted: context.submit, model, ...planFields, finalUrl: page.url() };
+  return { url, ok: true, questions: questions.length, submitted: false, ...botFields, ...planFields, model, finalUrl: page.url() };
 }
 
 function writeLog(results) {
@@ -2614,11 +3088,14 @@ async function runAccountSession(options) {
           if (tid && options.exportedPromptTests) options.exportedPromptTests.add(tid);
         }
         results.push(res);
+        appendRunMatchReport(res, accountCache);
       } catch (error) {
         console.error(`${logPrefix}  LỖI: ${error.message}`);
         if (error.report) exportMatchReport(error.report);
         if (/đăng nhập/i.test(error.message)) loginError = error.message;
-        results.push({ url: options.links[index], ok: false, error: error.message, finalUrl: page.url() });
+        const failure = { url: options.links[index], ok: false, error: error.message, finalUrl: page.url() };
+        results.push(failure);
+        appendRunMatchReport(failure, accountCache);
       } finally {
         await context.releaseWork();
       }
@@ -2912,6 +3389,7 @@ module.exports = {
   exportPromptImages,
   exportPromptAudios,
   callGemini,
+  runAnswers,
   runAccountSession,
   resolveQuestionDifficulties,
   loadTestCache,

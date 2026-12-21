@@ -169,12 +169,14 @@ function planSubmissionTime(settings, entry, assignment, observedAt, remainingSe
   const first = requested <= last ? requested : Math.max(startedAt, last - Math.min(jitter, FALLBACK_WINDOW_MS));
   const width = Math.floor((last - first) / 1000);
   const selectedAt = first + Math.floor(rng() * (width + 1)) * 1000;
+  const stopCandidates = [selectedAt, deadline ? deadline.at - CONFIRMATION_BUFFER_MS : null].filter(Number.isFinite);
   return {
     deadlineAt: deadline?.at ?? null,
     source: deadline?.source ?? null,
     durationSeconds,
     startedAt,
     selectedAt,
+    stopAt: stopCandidates.length ? Math.min(...stopCandidates) : null,
     adjusted: last < requested + jitter,
     personalLimitKnown: personalDeadline !== null || domDeadline !== null
   };
@@ -187,7 +189,9 @@ async function waitToSubmit(page, plan, stillActive, now = Date.now, sleep = del
     const currentTime = now();
     const deadline = remaining === null ? plan.deadlineAt : Math.min(plan.deadlineAt ?? Infinity, currentTime + remaining * 1000);
     if (deadline !== null && currentTime >= deadline) return false;
-    const target = deadline === null ? plan.selectedAt : Math.min(plan.selectedAt, deadline - CONFIRMATION_BUFFER_MS);
+    let target = plan.selectedAt;
+    if (Number.isFinite(plan.stopAt)) target = Math.min(target, plan.stopAt);
+    if (deadline !== null) target = Math.min(target, deadline - CONFIRMATION_BUFFER_MS);
     if (currentTime >= target) return true;
     await sleep(Math.min(1000, target - currentTime));
   }
@@ -270,8 +274,11 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
   const difficultyMap = normalizedDifficultyMap(options.difficulties ?? settings.difficulties);
   const summary = difficulty.summarizeDifficulties(mappings.map(m => m.question), difficultyMap);
   const allowBlank = Boolean(options.allowBlank ?? settings.allowBlank);
+  const forcedBlankSet = new Set((options.forcedBlankQuestions || []).map(Number));
+  const isForcedBlank = mapping => forcedBlankSet.has(mapping.question.number) || !!mapping.blank;
 
   const essayMappings = mappings.filter(m => m.question.answerType === 'ESSAY');
+  const scoredEssayMappings = essayMappings.filter(m => !isForcedBlank(m));
   const plannable = mappings.filter(m => m.question.answerType !== 'ESSAY');
   if (!plannable.length) return null;
   if (essayMappings.length && essayMappings.some(m => !Number.isFinite(m.question.maxScore))) return null;
@@ -291,8 +298,10 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
   const totalMax = mappings.reduce((sum, m) => sum + maxScoreOf(m.question), 0);
   if (!Number.isFinite(totalMax) || totalMax <= 0) return null;
   const totalUnits = 10 * SCORE_UNITS_PER_POINT;
-  const essayMax = essayMappings.reduce((sum, m) => sum + maxScoreOf(m.question), 0);
-  const essayUnits = essayMappings.length ? Math.round(totalUnits * essayMax / totalMax) : 0;
+  // Forced-blank essays keep their weight in totalMax but earn no assumed
+  // credit and do not widen the estimate range.
+  const essayMax = scoredEssayMappings.reduce((sum, m) => sum + maxScoreOf(m.question), 0);
+  const essayUnits = scoredEssayMappings.length ? Math.round(totalUnits * essayMax / totalMax) : 0;
   const essayFraction = Number.isFinite(settings.essayScoreFraction)
     ? Math.min(1, Math.max(0, settings.essayScoreFraction)) : 1;
   const essayAssumedUnits = Math.round(essayUnits * essayFraction);
@@ -315,6 +324,10 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
     const fullCredit = fullCreditOf.get(question.number);
     const weight = summary.weights.get(question.number) ?? 1;
     const branches = [];
+    if (isForcedBlank(mapping)) {
+      branches.push({ kind: 'blank', units: 0, weight: 1 });
+      return { mapping, branches, fullCredit };
+    }
     if (question.answerType === 'MCQ') {
       const alternatives = question.choices.filter(option => option !== choice
         && option.label !== choice?.label && different(choice, option));
@@ -379,7 +392,6 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
     if (units >= lower - 1e-9 && units <= upper + 1e-9) candidates.push(units);
     if (nearest === null || Math.abs(units - targetUnits) < Math.abs(nearest - targetUnits) - 1e-9) nearest = units;
   }
-  if (upper < minimum - 1e-9) return null;
   if (nearest === null) return null;
   // Candidates are scanned ascending; selecting uniformly from them keeps the
   // same behaviour as the previous weighted planner.
@@ -434,7 +446,7 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
   }
 
   const hasTf = plannable.some(m => m.question.answerType === 'TF');
-  const essayNote = essayMappings.length
+  const essayNote = scoredEssayMappings.length
     ? `; phần tự luận giả định ${essayFraction === 1 ? 'đủ' : essayFraction === 0 ? 'không' : 'một phần'} điểm (chưa chắc chắn)`
     : '';
   const basis = (allHaveMaxScore ? 'trọng số API và thang Đúng/Sai 4 ý' : 'ước tính chia đều') + essayNote;
@@ -447,11 +459,12 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
     estimatedScoreMin,
     estimatedScoreMax,
     uncertainScore: Number((estimatedScoreMax - estimatedScoreMin).toFixed(2)),
-    scoreConfidence: essayMappings.length ? 'partial' : 'full',
+    scoreConfidence: scoredEssayMappings.length ? 'partial' : 'full',
     adjusted: !candidates.length,
     choices,
     changedStatements,
     blankQuestions,
+    forcedBlankQuestions: mappings.filter(isForcedBlank).map(m => m.question.number),
     partialQuestions,
     changedQuestions: choices.map(c => c.question.number),
     difficulty: summary.difficulty,
@@ -461,7 +474,10 @@ function planWeightedAnswers(mappings, settings, different, rng, options) {
 
 function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.random, options = {}) {
   const snapshotOptions = { snapshotId: snapshot.id, snapshotSignature: snapshot.signature };
-  const verification = math.validateExam(questions, answers, snapshotOptions);
+  const verification = math.validateExam(questions, answers, {
+    ...snapshotOptions,
+    allowBlank: Boolean(options.allowBlank ?? settings.allowBlank) || Boolean(options.forcedBlankQuestions?.length)
+  });
   if (!verification.ok) return null;
   const different = (original, alternative) => {
     if (!original || (original.idOption != null && String(original.idOption) === String(alternative.idOption))) return false;
@@ -470,15 +486,24 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
   const plan = planWeightedAnswers(verification.mappings, settings, different, rng, options);
   if (!plan) return null;
 
+  const originalByNumber = new Map(verification.mappings.map(mapping => [mapping.question.number, mapping.entry]));
   const substitutions = new Map(plan.choices.map(({ question, choice, answer, shortAnswer, blank }) => {
     const base = {
       cau: question.number,
       id: question.sourceId,
       loai: question.answerType,
       snapshot_id: snapshot.id,
-      noi_dung_cau_hoi: question.prompt
+      noi_dung_cau_hoi: question.prompt,
+      math_content: { version: 1, question: question.math_content?.question || math.metadata(question.prompt) }
     };
-    if (blank) return [question.number, { ...base, bo_trong: true }];
+    if (blank) {
+      const original = originalByNumber.get(question.number) || {};
+      const entry = { ...base, bo_trong: true };
+      for (const key of ['blank_reason', 'blank_phase', 'blank_code', 'forced_blank', 'blank_forced']) {
+        if (original[key] !== undefined) entry[key] = original[key];
+      }
+      return [question.number, entry];
+    }
     if (answer) return [question.number, { ...base, dap_an: answer }];
     if (shortAnswer !== undefined) return [question.number, { ...base, dap_an: shortAnswer }];
     return [question.number, {
@@ -486,16 +511,14 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
       dap_an: choice.label,
       id_dap_an: choice.idOption,
       noi_dung_dap_an: choice.text,
-      math_content: { version: 1, question: question.math_content?.question, answer: choice.math_content },
+      math_content: { version: 1, question: question.math_content?.question || math.metadata(question.prompt), answer: choice.math_content },
       ...(choice.images?.length ? { anh_dap_an: choice.images.map(image => image.src) } : {})
     }];
   }));
   const payload = answers.map(answer => substitutions.get(answer.cau) || answer);
-  const allowBlank = Boolean(options.allowBlank ?? settings.allowBlank);
+  const allowBlank = Boolean(options.allowBlank ?? settings.allowBlank) || Boolean(options.forcedBlankQuestions?.length);
   const checked = math.validateExam(questions, payload, { ...snapshotOptions, allowBlank });
-  if (!checked.ok) {
-    throw Object.assign(new Error('Lựa chọn cho điểm mục tiêu không vượt qua kiểm tra Strict.'), { report: math.matchReport(checked) });
-  }
+  if (!checked.ok) return null;
   const changedStatements = plan.changedStatements ?? 0;
   return {
     estimate: plan.estimate,
@@ -508,6 +531,7 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
     changed: substitutions.size,
     changedQuestions: plan.changedQuestions,
     blankQuestions: plan.blankQuestions,
+    forcedBlankQuestions: plan.forcedBlankQuestions || [],
     partialQuestions: plan.partialQuestions,
     changedStatements,
     difficulty: plan.difficulty,
@@ -517,7 +541,7 @@ function planScoreAnswers(questions, answers, snapshot, settings, rng = Math.ran
 }
 
 module.exports = {
-  DEFAULT_TIME_JITTER, DEFAULT_SCORE_JITTER, TARGET_FLAGS, parseTargetNumber, resolveTargets, targetArgs,
+  DEFAULT_TIME_JITTER, DEFAULT_SCORE_JITTER, TARGET_FLAGS, CONFIRMATION_BUFFER_MS, parseTargetNumber, resolveTargets, targetArgs,
   assignmentTiming, readAssignmentList, readExamDuration, readRemainingSeconds, planSubmissionTime, waitToSubmit, planScoreAnswers,
   parseNumericValue, numericValuesEqual, shortWrongCandidates
 };

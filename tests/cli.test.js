@@ -47,6 +47,7 @@ const {
   exportPromptForExternalAI,
   exportPromptImages,
   exportPromptAudios,
+  runAnswers,
   markAccountCompleted
 } = require('../cli/bulk-runner');
 
@@ -165,7 +166,7 @@ const imageQuestions = parseApiQuestions([{ dataStandard: {
 assert.equal(imageQuestions[0].choices.length, 2);
 assert.match(buildPrompt(imageQuestions), /phương án B/);
 assert.match(buildPrompt(imageQuestions), /anh_dap_an/);
-const imageAnswer = validateAndEnrichAnswers([{ cau: 1, id: imageQuestions[0].sourceId, loai: 'MCQ', dap_an: 'A', anh_dap_an: ['data:image/png;base64,iVBORw0KGgo='] }], imageQuestions)[0];
+const imageAnswer = validateAndEnrichAnswers([{ cau: 1, id: imageQuestions[0].sourceId, loai: 'MCQ', dap_an: 'A', anh_dap_an: ['data:image/png;base64,iVBORw0KGgo='] }], imageQuestions).verified[0];
 assert.equal(imageAnswer.dap_an, 'B');
 assert.equal(imageAnswer.id_dap_an, 'image-b');
 assert.deepEqual(imageAnswer.anh_dap_an, ['data:image/png;base64,iVBORw0KGgo=']);
@@ -173,7 +174,10 @@ const reorderedImages = [{ ...imageQuestions[0], choices: imageQuestions[0].choi
 const matchedImageAnswer = matchBankAnswers(reorderedImages, [imageAnswer]);
 assert.equal(matchedImageAnswer.missing.length, 0);
 assert.equal(matchedImageAnswer.matched[0].dap_an, 'A');
-assert.throws(() => validateAndEnrichAnswers([{ cau: 1, id: imageQuestions[0].sourceId, dap_an: 'B', id_dap_an: 'image-a', anh_dap_an: imageAnswer.anh_dap_an }], imageQuestions), /mâu thuẫn/);
+const imageConflict = validateAndEnrichAnswers([{ cau: 1, id: imageQuestions[0].sourceId, dap_an: 'B', id_dap_an: 'image-a', anh_dap_an: imageAnswer.anh_dap_an }], imageQuestions);
+assert.equal(imageConflict.verified.length, 0, 'conflicting answer is isolated per question instead of throwing');
+assert.equal(imageConflict.unresolved.length, 1);
+assert.match(imageConflict.unresolved[0].reason, /mâu thuẫn/);
 
 const { triangleAnswer, triangleChoices } = require('./math-cases');
 const triangleQuestions = parseApiQuestions([{ dataStandard: {
@@ -181,10 +185,10 @@ const triangleQuestions = parseApiQuestions([{ dataStandard: {
   languagesData: { vi: { content: 'Mệnh đề đảo của mệnh đề đã cho là', options: triangleChoices.map((content, i) => ({ idOption: `triangle-${i}`, content })) } }
 } }]);
 const triangleEntry = { cau: 6, id: '13039101', loai: 'MCQ', dap_an: 'B', noi_dung_dap_an: triangleAnswer };
-const triangleEnriched = validateAndEnrichAnswers([triangleEntry], triangleQuestions);
+const triangleEnriched = validateAndEnrichAnswers([triangleEntry], triangleQuestions).verified;
 assert.equal(triangleEnriched[0].dap_an, 'B');
 const triangleShuffled = [{ ...triangleQuestions[0], choices: [1, 0, 2, 3].map((i, index) => ({ ...triangleQuestions[0].choices[i], label: String.fromCharCode(65 + index) })) }];
-assert.equal(validateAndEnrichAnswers([triangleEntry], triangleShuffled)[0].dap_an, 'A');
+assert.equal(validateAndEnrichAnswers([triangleEntry], triangleShuffled).verified[0].dap_an, 'A');
 const triangleBank = matchBankAnswers(triangleShuffled, JSON.parse(JSON.stringify(triangleEnriched)));
 assert.equal(triangleBank.missing.length, 0);
 assert.equal(triangleBank.matched[0].dap_an, 'A');
@@ -230,7 +234,7 @@ assert.equal(bankMatch.matched[0].dap_an, 'A');
 assert.equal(bankMatch.matched[0].noi_dung_dap_an, 'trao đổi.');
 
 const freshToken = buildPrompt(questions).match(/snapshot_id: ([a-f0-9-]+)/)[1];
-const enriched = validateAndEnrichAnswers([{ cau: 1, id: questions[0].sourceId, snapshot_id: freshToken, loai: 'MCQ', dap_an: 'B' }], questions);
+const enriched = validateAndEnrichAnswers([{ cau: 1, id: questions[0].sourceId, snapshot_id: freshToken, loai: 'MCQ', dap_an: 'B' }], questions).verified;
 assert.deepEqual(enriched[0], {
   verification: { version: 1, basis: 'snapshot', evidence: 'snapshot_label', reason: 'Chữ cái của snapshot hiện tại' },
   snapshot_id: freshToken,
@@ -254,7 +258,7 @@ assert.equal(shortQuestions[0].answerType, 'SHORT');
 assert.deepEqual(validateAndEnrichAnswers(
   [{ cau: 1, id: shortQuestions[0].sourceId, loai: 'SHORT', dap_an: '-2,5' }],
   shortQuestions
-), [{
+).verified, [{
   verification: { version: 1, basis: 'structured', reason: 'ID/nội dung câu khớp và giá trị trả lời ngắn hợp lệ' },
   cau: 1,
   id: '13123314',
@@ -350,13 +354,14 @@ const dedupedBank = matchBankAnswers(clozeQuestion, [
 assert.equal(dedupedBank.missing.length, 0);
 assert.equal(dedupedBank.matched.length, 1);
 assert.equal(dedupedBank.matched[0].dap_an, 'A');
-assert.throws(
-  () => matchBankAnswers(clozeQuestion, [
-    { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'A', noi_dung_dap_an: 'communicating' },
-    { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'B', noi_dung_dap_an: 'exercising' }
-  ]),
-  /nhiều đáp án cache cho cùng ID/
-);
+const conflictBank = matchBankAnswers(clozeQuestion, [
+  { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'A', noi_dung_dap_an: 'communicating' },
+  { cau: 1, id: '13087125', loai: 'MCQ', dap_an: 'B', noi_dung_dap_an: 'exercising' }
+]);
+assert.equal(conflictBank.matched.length, 0, 'conflicting cache candidates match nothing instead of throwing');
+assert.equal(conflictBank.missing.length, 1);
+assert.equal(conflictBank.unresolved[0].number, 1);
+assert.equal(conflictBank.unresolved[0].code, 'MULTIPLE_MATCHES');
 
 (async () => {
   const executablePath = [
@@ -683,6 +688,8 @@ assert.throws(
   assert.equal(docxTiming.startedAt, entryTime - 87000);
   assert.equal(docxTiming.selectedAt - docxTiming.startedAt, 1755000);
   assert.equal(docxTiming.adjusted, true);
+  assert.equal(docxTiming.stopAt, Math.min(docxTiming.selectedAt, docxTiming.deadlineAt - submission.CONFIRMATION_BUFFER_MS),
+    'stopAt is the earlier of the planned submit time and deadline minus the confirmation buffer');
   const expired = submission.planSubmissionTime({ minMinutes: 15, jitterMinutes: 2 }, entry, listed, entryTime, 0, () => 0);
   assert.equal(expired.deadlineAt, entryTime);
   const fakePage = { isClosed: () => false, evaluate: async () => null };
@@ -804,6 +811,27 @@ assert.throws(
   assert.equal(scoringMath.validateExam(textShortQuestions, blankPlan.payload, { snapshotId: 'short-snapshot', snapshotSignature: textShortSnapshot.signature }).ok,
     false, 'blank entries are rejected without allowBlank');
   assert.equal(scoringMath.validateExam(textShortQuestions, blankPlan.payload, { snapshotId: 'short-snapshot', snapshotSignature: textShortSnapshot.signature, allowBlank: true }).ok, true);
+
+  // --- Forced blanks: unverified questions stay blank and keep their weight ---
+  const forcedAnswers = scoringAnswers.map(a => a.cau === 1
+    ? { cau: 1, id: 'question-0', loai: 'MCQ', bo_trong: true, blank_reason: 'Câu không xác minh được (test).', blank_phase: 'scrape', blank_code: 'RENDER_FAILED' }
+    : a);
+  const forcedPlan = submission.planScoreAnswers(scoringQuestions, forcedAnswers, scoringSnapshot,
+    { target: 10, jitter: 0 }, () => 0, { allowBlank: true, forcedBlankQuestions: [1] });
+  assert.ok(forcedPlan, 'planner returns the nearest achievable plan instead of null');
+  assert.equal(forcedPlan.payload[0].bo_trong, true, 'forced question stays blank in the planned payload');
+  assert.equal(forcedPlan.payload[0].blank_reason, 'Câu không xác minh được (test).', 'forced blank keeps its reason');
+  assert.equal(forcedPlan.payload[0].blank_phase, 'scrape', 'forced blank keeps its phase');
+  assert.equal(forcedPlan.payload[0].blank_code, 'RENDER_FAILED', 'forced blank keeps its code');
+  const forcedChecked = scoringMath.validateExam(scoringQuestions, forcedPlan.payload, {
+    snapshotId: scoringSnapshot.id, snapshotSignature: scoringSnapshot.signature, allowBlank: true
+  });
+  assert.equal(forcedChecked.ok, true);
+  assert.equal(forcedChecked.mappings.find(m => m.question.number === 1)?.verification?.forcedBlank, true,
+    'forced blank metadata survives revalidation');
+  assert.equal(forcedPlan.estimate, 7.5, 'forced blank keeps its weight in the total denominator');
+  assert.deepEqual(forcedPlan.forcedBlankQuestions, [1]);
+  assert.equal(forcedPlan.adjusted, true, 'target unreachable with a forced blank -> nearest feasible score');
 
   // --- Difficulty cache/parser, token budget and Decisions client (mocked) ---
   const difficulty = require('../cli/difficulty');
@@ -978,6 +1006,10 @@ assert.throws(
     { cau: 2, id: '202', dap_an: 'A' },
     { cau: 3, id: '203', dap_an: 'D' }
   ]);
+  assert.deepEqual(mergeAnswerLists(
+    [{ cau: 1, id: '201', dap_an: 'B' }],
+    [{ cau: 1, id: '201', bo_trong: true }, { cau: 2, id: '202', loai: 'TF', dap_an: { a: 'Đúng' } }]
+  ), [{ cau: 1, id: '201', dap_an: 'B' }], 'blank and partial TF entries never overwrite good cache entries');
   assert.equal(parsedCliFlags.force, true);
   assert.equal(parsedCliFlags.submit, true);
   assert.equal(parsedCliFlags.headless, true);
@@ -1319,6 +1351,58 @@ assert.throws(
       { score: null, gradingPending: true }
     );
     assert.ok(Date.now() - pendingApiStartedAt < 2000, 'API pending polling must stay bounded');
+
+    const answersFallback = [{ cau: 1, dap_an: 'A' }, { cau: 2, dap_an: 'B' }];
+    const fallbackPage = state => {
+      let stopRequests = 0;
+      return {
+        evaluate: async (_fn, arg) => {
+          if (arg && typeof arg === 'object' && arg.action) {
+            if (arg.action === 'OL_LOAD_DATABASE') return { ok: true, count: 2 };
+            if (arg.action === 'OL_STOP_BOT') { stopRequests++; return { ok: true }; }
+            return { ok: true };
+          }
+          const snapshot = state();
+          return {
+            ...snapshot,
+            lastRun: snapshot.lastRun && snapshot.lastRun.runId === arg ? snapshot.lastRun : null
+          };
+        },
+        waitForFunction: async () => { throw new Error('timeout'); },
+        stopRequests: () => stopRequests
+      };
+    };
+    const runIdUnresponsive = 'run-unresponsive';
+    const unresponsivePage = fallbackPage(() => ({
+      done: null, error: null,
+      lastRun: { runId: runIdUnresponsive, total: 2, answered: 1, blank: 0, done: false, stopped: false }
+    }));
+    const unresponsive = await runAnswers(unresponsivePage, answersFallback, 2, false, { runId: runIdUnresponsive });
+    assert.equal(unresponsive.stopReason, 'unresponsive', 'missing BOT_DONE without a deadline is not mislabeled as deadline');
+    assert.equal(unresponsive.answered, 1);
+    assert.equal(unresponsive.stopped, true);
+    assert.equal(unresponsivePage.stopRequests(), 1, 'watchdog asks the bot to stop before using persisted progress');
+
+    const runIdDeadline = 'run-deadline-fallback';
+    const deadlineFallbackPage = fallbackPage(() => ({
+      done: null, error: null,
+      lastRun: { runId: runIdDeadline, total: 2, answered: 1, blank: 0, done: false, stopped: false }
+    }));
+    const deadlineFallback = await runAnswers(deadlineFallbackPage, answersFallback, 2, false, {
+      runId: runIdDeadline, stopAt: Date.now() - 1
+    });
+    assert.equal(deadlineFallback.stopReason, 'deadline', 'past stopAt fallback reports deadline');
+
+    const runIdStale = 'run-stale-check';
+    const stalePage = fallbackPage(() => ({
+      done: null, error: null,
+      lastRun: { runId: 'older-run', total: 2, answered: 2, blank: 0, done: false, stopped: false }
+    }));
+    await assert.rejects(
+      () => runAnswers(stalePage, answersFallback, 2, false, { runId: runIdStale }),
+      /không có tiến độ đã lưu của lượt chạy này/,
+      'persisted progress from another run is never reused'
+    );
   } finally {
     fs.rmSync(tmpVaultDir, { recursive: true, force: true });
   }

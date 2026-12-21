@@ -543,8 +543,9 @@
       }
       if (rawMatches.length > 1) return failVerification('MULTIPLE_MATCHES', 'Nguồn nguyên dạng khớp nhiều lựa chọn.');
 
-      // Safe token similarity fallback (only when syntax is unsupported/incomplete, never override clean different text)
-      if (!target && context.allowSimilarityFallback !== false
+      // Token similarity is diagnostic-only by default: never guess a choice
+      // from fuzzy resemblance. Callers may opt in explicitly.
+      if (!target && context.allowSimilarityFallback === true
           && (resolved.status === 'unsupported' || resolved.status === 'incomplete')
           && choices.length >= 2) {
         const scored = choices
@@ -598,6 +599,8 @@
     const mode = options.mode === 'bestEffort' ? 'bestEffort' : 'strict';
     const allowSnapshotOverrideOnUnsupported = options.allowSnapshotOverrideOnUnsupported ?? (mode === 'bestEffort');
     const issues = [], warnings = [], mappings = [], skipped = [], used = new Set();
+    const LOCAL_RENDER_CODES = new Set(['SCRAPE_INCOMPLETE', 'NOT_RENDERED']);
+    const blankNumbers = new Set();
     const snapshotQuestions = options.snapshotQuestions || questions;
     let snapshotMatch = false;
     if (options.snapshotId && options.snapshotSignature === signature(snapshotQuestions)) {
@@ -803,7 +806,21 @@
         } else if (!options.allowBlank) {
           const issue = add(q, { code: 'BLANK_NOT_ALLOWED', reason: 'Chỉ lượt CLI có kế hoạch điểm mục tiêu đã xác minh mới được bỏ trống câu.' });
           recordSkipped(q, issue);
-        } else if (issues.length === start) {
+        } else if (issues.slice(start).every(issue => issue.phase === 'scrape' && LOCAL_RENDER_CODES.has(issue.code))) {
+          // Local render failure only: identity already matched above, so the
+          // blank is recorded (diagnostics move to warnings/skipped) instead
+          // of poisoning the whole exam. Identity/global issues still block.
+          for (const renderIssue of issues.slice(start)) {
+            warnings.push({
+              number: q.number,
+              id: q.sourceId || null,
+              label: renderIssue.label ?? null,
+              phase: 'scrape',
+              status: renderIssue.status,
+              code: renderIssue.code,
+              reason: renderIssue.reason
+            });
+          }
           mappings.push({
             question: q,
             entry,
@@ -812,9 +829,13 @@
             verification: {
               version: 1,
               basis: 'blank',
-              reason: 'ID/nội dung câu khớp và câu được đánh dấu bỏ trống theo kế hoạch đã xác minh'
+              reason: entry.blank_reason
+                ? String(entry.blank_reason)
+                : 'ID/nội dung câu khớp và câu được đánh dấu bỏ trống theo kế hoạch đã xác minh',
+              ...(entry.blank_reason || entry.forced_blank || entry.blank_forced ? { forcedBlank: true } : {})
             }
           });
+          blankNumbers.add(q.number);
         }
         continue;
       }
@@ -983,14 +1004,15 @@
       }
     }
 
+    const effectiveIssues = issues.filter(issue => !(blankNumbers.has(issue.number) && LOCAL_RENDER_CODES.has(issue.code)));
     return {
       version: 2,
-      ok: !issues.length,
+      ok: !effectiveIssues.length,
       canRunPartial: mappings.length > 0,
       count: questions.length,
       readyCount: mappings.length,
       skippedCount: skipped.length,
-      issues,
+      issues: effectiveIssues,
       skipped,
       warnings,
       mappings

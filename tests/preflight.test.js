@@ -2,7 +2,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const math = require('../math-content');
+const extract = require('../core/content-extract');
+const stepSchool = require('../adapters/step-school');
 const puppeteer = require('puppeteer');
+
+const malformedSaved = { version: 1, origin: 'source', segments: [{ format: 'latex', raw: '{Q_1} = 3,155;{\\rm{  }}{Q_3} = 3,920' }] };
+const validLive = extract.metadata('<math><mrow><msub><mi>Q</mi><mn>1</mn></msub><mo>=</mo><mn>3,155</mn></mrow></math>');
+assert.equal(math.canonicalize(malformedSaved).status, 'ok', 'Empty \\rm{} group no longer breaks parsing');
+assert.equal(math.compare(malformedSaved, '<math><mrow><msub><mi>Q</mi><mn>1</mn></msub><mo>=</mo><mn>3,155</mn><mo>;</mo><msub><mi>Q</mi><mn>3</mn></msub><mo>=</mo><mn>3,920</mn></mrow></math>').status, 'equal',
+  'LaTeX decimal commas match equivalent MathML split numbers');
+const unparseableSaved = { version: 1, origin: 'source', segments: [{ format: 'latex', raw: '{\\unknownmacro{Q_1}} = 3,155' }] };
+assert.equal(stepSchool.choiceMatchesLive({ label: 'c', math_content: unparseableSaved }, { label: 'c', math_content: validLive }, true), true,
+  'Unparseable saved LaTeX can still match the verified live row by identity');
+assert.equal(stepSchool.choiceMatchesLive({ label: 'a', math_content: math.metadata('$x^2$') }, { label: 'a', math_content: math.metadata('$x^3$') }, true), false,
+  'Parsable differing content is still rejected');
 
 const answerText = 'Nếu một số nguyên chia hết cho 6 thì nó chia hết cho 2 và 3.';
 const mathml = n => `<math><mrow><mn>${n}</mn></mrow></math>`;
@@ -302,6 +315,45 @@ async function installApiDelivery(page) {
     assert.deepEqual(await directStart.evaluate(() => [__navigation, __clicks, __submits]), [2, 2, 2], 'Starting with new JSON scans once, then fills each answer');
     await directStart.close();
 
+    const deadlinePage = await mount(browser);
+    await deadlinePage.evaluate(() => { __messages.push({ action: 'BOT_DONE', runId: 'stale-run', completed: 99, total: 2 }); });
+    const deadlineStart = await send(deadlinePage, { action: 'OL_START_BOT', json: answers, runId: 'deadline-run', stopAt: Date.now() - 1000 });
+    assert.equal(deadlineStart.ok, true, deadlineStart.error);
+    assert.equal(deadlineStart.runId, 'deadline-run');
+    await deadlinePage.waitForFunction(() => __messages.some(m => m.action === 'BOT_DONE' && m.runId === 'deadline-run'), { timeout: 15000 });
+    const deadlineDone = await deadlinePage.evaluate(() => __messages.find(m => m.action === 'BOT_DONE' && m.runId === 'deadline-run'));
+    assert.ok(deadlineDone, 'deadline stop emits BOT_DONE for the current run, ignoring stale messages');
+    assert.equal(deadlineDone.stopped, true);
+    assert.equal(deadlineDone.stopReason, 'deadline');
+    assert.equal(deadlineDone.answered, 0);
+    assert.equal(deadlineDone.notReached, 2);
+    assert.deepEqual(await deadlinePage.evaluate(() => [__clicks, __submits]), [0, 0], 'past-deadline start clicks nothing');
+    await deadlinePage.close();
+
+    const examChangePage = await mount(browser);
+    await examChangePage.evaluate(() => {
+      const originalSend = chrome.runtime.sendMessage;
+      chrome.runtime.sendMessage = async message => {
+        if (message?.action === 'BOT_PROGRESS' && String(message.text || '').startsWith('Đang điền')) {
+          history.replaceState(null, '', '/school/test/step/preflight-other');
+          document.body.appendChild(document.createElement('span'));
+        }
+        return originalSend(message);
+      };
+    });
+    const examChangeStart = await send(examChangePage, { action: 'OL_START_BOT', json: answers, runId: 'exam-change-run' });
+    assert.equal(examChangeStart.ok, true, examChangeStart.error);
+    await examChangePage.waitForFunction(() => __messages.some(m => m.action === 'BOT_DONE' && m.runId === 'exam-change-run'), { timeout: 15000 });
+    const examChangeDone = await examChangePage.evaluate(() => __messages.find(m => m.action === 'BOT_DONE' && m.runId === 'exam-change-run'));
+    assert.ok(examChangeDone, 'exam change emits BOT_DONE for the current run');
+    assert.equal(examChangeDone.stopped, true);
+    assert.equal(examChangeDone.stopReason, 'exam-changed');
+    assert.equal(examChangeDone.partial, true);
+    assert.equal(examChangeDone.answered, 0);
+    assert.deepEqual(await examChangePage.evaluate(() => [__clicks, __submits]), [0, 0], 'exam change stops before clicking an answer');
+    assert.equal(await examChangePage.evaluate(() => window.__ONLUYEN_LAST_BOT_RUN__), null, 'exam change clears stale persisted run state');
+    await examChangePage.close();
+
     for (const [type, preset, firstClicks, fills] of [
       ['MCQ', 'correct', 0, 0], ['MCQ', null, 1, 0],
       ['SHORT', 'correct', 0, 0], ['SHORT', null, 0, 1],
@@ -364,9 +416,13 @@ async function installApiDelivery(page) {
       const first = { cau: 1, id: '12905165', loai: 'SHORT', dap_an: '2027' };
       assert.equal((await send(unsaved, { action: 'OL_START_BOT', json: [first, answers[1]] })).ok, true);
       await unsaved.waitForFunction(() => !window.__BOT_RUNNING__, { timeout: 20000 });
-      assert.deepEqual(await unsaved.evaluate(() => [__skips, __submits]), [0, mode.noSave ? 1 : 0], 'A matching field without page registration is never skipped; advancing without a saved marker is not completion');
-      assert.ok(await unsaved.evaluate(() => __messages.some(m => m.action === 'BOT_ERROR')));
-      assert.equal(await unsaved.evaluate(() => __messages.some(m => m.action === 'BOT_DONE')), false);
+      assert.deepEqual(await unsaved.evaluate(() => [__skips, __submits]), [0, (mode.noSave ? 1 : 0) + 1], 'A matching field without page registration is never skipped; the next question still fills');
+      const unsavedDone = await unsaved.evaluate(() => __messages.find(m => m.action === 'BOT_DONE'));
+      assert.ok(unsavedDone, 'per-question SHORT failure finishes with BOT_DONE instead of aborting the exam');
+      assert.equal(unsavedDone.answered, 1, 'only the successfully filled question counts as answered');
+      assert.ok(unsavedDone.statuses.some(s => s.number === 1 && ['PARTIALLY_FILLED', 'FAILED'].includes(s.status)),
+        'the unregistered SHORT question is classified, not counted as completed');
+      assert.deepEqual(await unsaved.evaluate(() => __messages.filter(m => m.action === 'BOT_ERROR')), []);
       await unsaved.close();
     }
     for (const mode of [{ type: 'MCQ', preset: 'multiple' }, { type: 'SHORT', preset: 'wrong', refuseChange: true }]) {
@@ -374,8 +430,11 @@ async function installApiDelivery(page) {
       const firstEntry = mode.type === 'MCQ' ? entry : { cau: 1, id: '12905165', loai: 'SHORT', dap_an: '-2,5' };
       assert.equal((await send(blockedSkip, { action: 'OL_START_BOT', json: [firstEntry, answers[1]] })).ok, true);
       await blockedSkip.waitForFunction(() => !window.__BOT_RUNNING__);
-      assert.deepEqual(await blockedSkip.evaluate(() => [__skips, __submits]), [0, 0], 'An ambiguous selection or incorrect short answer must not advance through Skip');
-      assert.ok(await blockedSkip.evaluate(() => __messages.some(m => m.action === 'BOT_ERROR')));
+      assert.deepEqual(await blockedSkip.evaluate(() => [__skips, __submits]), [0, 1], 'An ambiguous selection or incorrect short answer must not advance through Skip; the next question still fills');
+      const blockedDone = await blockedSkip.evaluate(() => __messages.find(m => m.action === 'BOT_DONE'));
+      assert.ok(blockedDone, 'blocked question is isolated with BOT_DONE instead of aborting the exam');
+      assert.equal(blockedDone.answered, 1);
+      assert.deepEqual(await blockedSkip.evaluate(() => __messages.filter(m => m.action === 'BOT_ERROR')), []);
       await blockedSkip.close();
     }
     for (const mode of [{ lastSavedSkip: true }, { disabledSkip: true }, { lastSavedSkip: true, lastSavePending: true }]) {

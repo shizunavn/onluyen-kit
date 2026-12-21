@@ -337,7 +337,8 @@
       const matchesList = rows.filter((row, index) => domUtils.normalizeSubQuestionKey(row.querySelector('.item-option')?.innerText, index) === key);
       const row = matchesList.length === 1 ? matchesList[0] : null;
       const saved = entry.statementContents?.[key];
-      if (!row || !saved || matcher.sourceFingerprint(saved) !== matcher.sourceFingerprint(extract.metadata(row.querySelector('.option-content')))) {
+      const current = row ? { label: key, math_content: extract.metadata(row.querySelector('.option-content')) } : null;
+      if (!row || !saved || !stepSchool.choiceMatchesLive({ label: key, math_content: saved }, current, true)) {
         throw new Error(`Câu ${question.number}, ý ${key}: nguồn Đúng/Sai DOCX không còn khớp.`);
       }
       const peers = [...row.querySelectorAll('.answer > .item-answer')];
@@ -352,15 +353,52 @@
   async function runDocxBot(ctx) {
     const questions = ctx.validation.questions;
     const strict = !!ctx.strict;
+    const stopAt = Number.isFinite(ctx.stopAt) ? ctx.stopAt : null;
+    const questionTimeoutMs = Number.isFinite(ctx.questionTimeoutMs) && ctx.questionTimeoutMs > 0 ? ctx.questionTimeoutMs : 30000;
     const prePlans = [];
-    const failedQuestions = [];
     const skippedQuestions = [];
+    const statusByNumber = new Map(questions.map(q => [q.number, { number: q.number, status: 'NOT_REACHED' }]));
+    const setStatus = (number, status, extra = {}) => statusByNumber.set(number, { number, status, ...extra });
+    const failedList = () => [...statusByNumber.values()]
+      .filter(v => ['FAILED', 'PARTIALLY_FILLED', 'BLANK_FORCED'].includes(v.status))
+      .map(v => ({ number: v.number, phase: v.phase || 'fill', code: v.code || v.status, status: v.status, reason: v.reason || '' }));
+    const makeResult = stopped => {
+      const values = [...statusByNumber.values()];
+      const count = s => values.filter(v => v.status === s).length;
+      const answered = count('ANSWERED'), blankForced = count('BLANK_FORCED'), blankPlanned = count('BLANK_PLANNED');
+      const partiallyFilled = count('PARTIALLY_FILLED'), unknown = count('FAILED'), notReached = count('NOT_REACHED');
+      return {
+        stopped,
+        completed: answered + blankForced + blankPlanned,
+        answered, blankForced, blankPlanned,
+        blank: blankForced + blankPlanned,
+        partiallyFilled, unknown, notReached,
+        processed: questions.length - notReached,
+        partial: (blankForced + partiallyFilled + unknown + notReached) > 0 || failedList().length > 0,
+        total: questions.length,
+        skipped: skippedQuestions,
+        failed: failedList(),
+        statuses: values
+      };
+    };
+    const forcedInfoOf = entry => ({
+      forcedBlank: !!(entry.blankReason || entry.forcedBlank || entry.verification?.forcedBlank),
+      blankReason: entry.blankReason || null,
+      blankCode: entry.blankCode || null
+    });
 
     for (const question of questions) {
       const entry = window.__ONLUYEN_DATABASE_BY_ID__.get(question.sourceId) || window.__ONLUYEN_DATABASE__.get(question.number);
       if (!entry) {
         if (strict) throw new Error(`Câu ${question.number}: thiếu ID/đáp án DOCX duy nhất.`);
         skippedQuestions.push({ number: question.number, reason: 'Thiếu đáp án hợp lệ trong Database' });
+        prePlans.push({
+          question,
+          entry: { blank: true, type: question.answerType },
+          forcedBlank: true,
+          blankReason: 'Thiếu đáp án khớp trong Database. Đã xác nhận câu còn trống.',
+          blankCode: 'MISSING_ANSWER'
+        });
         continue;
       }
       if (strict) {
@@ -368,104 +406,190 @@
         const roots = docxQuestionRoots().filter(rootEl => rootEl.id === question.sourceId);
         if (roots.length !== 1) throw new Error(`Câu ${question.number}: thiếu ID/đáp án DOCX duy nhất.`);
         prePlans.push(entry.blank
-          ? { question, entry, controls: [] }
+          ? { question, entry, ...forcedInfoOf(entry) }
           : { question, entry, controls: docxAnswerPlan(question, roots[0], entry, ctx.validation) });
       } else {
-        prePlans.push({ question, entry });
+        prePlans.push({ question, entry, ...forcedInfoOf(entry) });
       }
     }
 
-    let completed = 0;
     const isItemActive = el => el.classList.contains('active') || !!el.closest('.option')?.classList.contains('active');
     const selected = control => isItemActive(control.target)
       && control.peers.filter(isItemActive).length === 1;
-
-    for (const plan of prePlans) {
-      if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
-      ctx.sendProgress(plan.question.number, questions.length, `Đang điền câu DOCX ${plan.question.number}/${questions.length}...`);
+    const classifyDocx = (question, entry, rootEl, stoppedFlag) => {
+      if (!rootEl) return stoppedFlag ? 'NOT_REACHED' : 'FAILED';
       try {
-        ctx.assertLiveQuestion(plan.question.number);
-        const rootEl = docxQuestionRoots().find(el => el.id === plan.question.sourceId);
-        if (!rootEl) throw new Error(`Câu ${plan.question.number}: không tìm thấy thẻ câu DOCX trên trang.`);
-        if (plan.entry.blank) {
-          const hasActive = [...rootEl.querySelectorAll('.option')].some(el => el.classList.contains('active'))
-            || !!rootEl.querySelector('app-docx-question-multiple-choice .active, app-docx-question-true-false-test .active')
-            || !!readFreeTextValue(rootEl);
-          if (hasActive) {
-            throw new Error(`Câu ${plan.question.number}: câu DOCX đã có đáp án lưu trên trang nhưng không xác minh được cách xóa; không thể bỏ trống câu này.`);
+        if (entry && !entry.blank && question.answerType === 'TF') {
+          const rows = [...rootEl.querySelectorAll('app-docx-question-true-false-test .options > .option')];
+          const activeRows = rows.filter(row => [...row.querySelectorAll('.answer > .item-answer')].some(isItemActive));
+          if (rows.length && activeRows.length === rows.length
+              && stepSchool.questionRecordedState(question.number) === true) return 'ANSWERED';
+          if (activeRows.length > 0 && activeRows.length < rows.length) return 'PARTIALLY_FILLED';
+          if (rows.length && activeRows.length === rows.length) return 'FAILED';
+        }
+        if (entry && !entry.blank && question.answerType === 'ESSAY') {
+          const text = readFreeTextValue(rootEl);
+          if (text && text === normalizeFreeText(String(entry.answer || ''))
+              && stepSchool.questionRecordedState(question.number) === true) return 'ANSWERED';
+          if (text) return 'PARTIALLY_FILLED';
+        }
+        const hasActive = [...rootEl.querySelectorAll('.option')].some(el => el.classList.contains('active'))
+          || !!rootEl.querySelector('app-docx-question-multiple-choice .active, app-docx-question-true-false-test .active');
+        if (hasActive) return 'FAILED';
+      } catch (_error) { /* fall through to the unknown-state default */ }
+      return stoppedFlag ? 'NOT_REACHED' : 'FAILED';
+    };
+
+    async function processQuestion(plan, qCtx) {
+      const { question, entry } = plan;
+      qCtx.assertLiveQuestion(question.number);
+      const rootEl = docxQuestionRoots().find(el => el.id === question.sourceId);
+      if (!rootEl) throw Object.assign(new Error(`Câu ${question.number}: không tìm thấy thẻ câu DOCX trên trang.`), { phase: 'fill' });
+      if (entry.blank) {
+        const hasActive = [...rootEl.querySelectorAll('.option')].some(el => el.classList.contains('active'))
+          || !!rootEl.querySelector('app-docx-question-multiple-choice .active, app-docx-question-true-false-test .active')
+          || !!readFreeTextValue(rootEl);
+        if (hasActive) {
+          throw Object.assign(new Error(`Câu ${question.number}: câu DOCX đã có đáp án lưu trên trang nhưng không xác minh được cách xóa; không thể bỏ trống câu này.`), { code: 'BLANK_NOT_EMPTY', phase: 'fill' });
+        }
+        qCtx.debugLogger.log(`câu ${question.number} DOCX: bỏ trống (chưa có đáp án)`);
+        return plan.forcedBlank
+          ? { status: 'BLANK_FORCED', phase: 'match', code: plan.blankCode || 'FORCED_BLANK', reason: plan.blankReason || 'Câu lỗi đã xác nhận còn trống.', rootEl }
+          : { status: 'BLANK_PLANNED', rootEl };
+      }
+      const controls = docxAnswerPlan(question, rootEl, entry, qCtx.validation);
+      for (const control of controls) {
+        if (!qCtx.isActive()) return { stopped: true, rootEl, controls };
+        qCtx.assertLiveQuestion(question.number);
+        if (control.kind === 'ESSAY') {
+          const expectedText = normalizeFreeText(control.value);
+          const alreadyRecorded = readFreeTextValue(rootEl) === expectedText
+            && stepSchool.questionRecordedState(question.number) === true;
+          if (!alreadyRecorded) {
+            rootEl.scrollIntoView({ block: 'center' });
+            const editor = freeTextEditorElements(rootEl);
+            if (!editor || isFreeTextDisabled(editor) || (!editor.body && !editor.textarea)) {
+              throw new Error(`Câu ${question.number}: khung soạn thảo tự luận DOCX chưa sẵn sàng.`);
+            }
+            const html = textToTinyMceHtml(control.value);
+            const bridge = await setTinyMceViaPageBridge(editor.editorId, html, control.value);
+            if (!qCtx.isActive()) return { stopped: true, rootEl, controls };
+            if (!bridge?.usedTinymce || readFreeTextValue(rootEl) !== expectedText) {
+              applyFreeTextFallback(editor, html, control.value);
+            }
+            const applied = await domUtils.waitForCondition(
+              () => readFreeTextValue(rootEl) === expectedText,
+              3000,
+              50,
+              qCtx.isActive
+            );
+            if (!qCtx.isActive()) return { stopped: true, rootEl, controls };
+            if (!applied) throw new Error(`Câu ${question.number}: trang DOCX chưa ghi nhận nội dung tự luận.`);
           }
-          ctx.debugLogger.log(`câu ${plan.question.number} DOCX: bỏ trống (chưa có đáp án)`);
-          completed++;
           continue;
         }
-        const controls = docxAnswerPlan(plan.question, rootEl, plan.entry, ctx.validation);
-        for (const control of controls) {
-          if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
-          ctx.assertLiveQuestion(plan.question.number);
-          if (control.kind === 'ESSAY') {
-            const expectedText = normalizeFreeText(control.value);
-            const alreadyRecorded = readFreeTextValue(rootEl) === expectedText
-              && stepSchool.questionRecordedState(plan.question.number) === true;
-            if (!alreadyRecorded) {
-              rootEl.scrollIntoView({ block: 'center' });
-              const editor = freeTextEditorElements(rootEl);
-              if (!editor || isFreeTextDisabled(editor) || (!editor.body && !editor.textarea)) {
-                throw new Error(`Câu ${plan.question.number}: khung soạn thảo tự luận DOCX chưa sẵn sàng.`);
-              }
-              const html = textToTinyMceHtml(control.value);
-              const bridge = await setTinyMceViaPageBridge(editor.editorId, html, control.value);
-              if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
-              if (!bridge?.usedTinymce || readFreeTextValue(rootEl) !== expectedText) {
-                applyFreeTextFallback(editor, html, control.value);
-              }
-              const applied = await domUtils.waitForCondition(
-                () => readFreeTextValue(rootEl) === expectedText,
-                3000,
-                50,
-                ctx.isActive
-              );
-              if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
-              if (!applied) throw new Error(`Câu ${plan.question.number}: trang DOCX chưa ghi nhận nội dung tự luận.`);
-            }
-            continue;
-          }
-          if (!control.target.isConnected || control.target.getAttribute('aria-disabled') === 'true') {
-            throw new Error(`Câu ${plan.question.number}: nút DOCX chưa sẵn sàng.`);
-          }
-          if (!selected(control)) {
-            control.target.scrollIntoView({ block: 'center' });
-            control.target.click();
-            const registered = await domUtils.waitForCondition(() => selected(control), 3000, 50, ctx.isActive);
-            if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
-            if (!registered) throw new Error(`Câu ${plan.question.number}: trang DOCX chưa ghi nhận lựa chọn.`);
-          }
+        if (!control.target.isConnected || control.target.getAttribute('aria-disabled') === 'true') {
+          throw new Error(`Câu ${question.number}: nút DOCX chưa sẵn sàng.`);
         }
-        const saved = await domUtils.waitForCondition(
-          () => controls.every(control => control.kind === 'ESSAY'
-            ? readFreeTextValue(rootEl) === normalizeFreeText(control.value)
-            : selected(control))
-            && stepSchool.questionRecordedState(plan.question.number) === true,
-          4000,
-          80,
-          ctx.isActive
-        );
-        if (!ctx.isActive()) return { stopped: true, completed, total: questions.length, skipped: skippedQuestions, failed: failedQuestions };
-        if (!saved) throw new Error(`Câu ${plan.question.number}: phiếu trả lời DOCX chưa xác nhận đã làm.`);
-        completed++;
+        if (!selected(control)) {
+          control.target.scrollIntoView({ block: 'center' });
+          control.target.click();
+          const registered = await domUtils.waitForCondition(() => selected(control), 3000, 50, qCtx.isActive);
+          if (!qCtx.isActive()) return { stopped: true, rootEl, controls };
+          if (!registered) throw new Error(`Câu ${question.number}: trang DOCX chưa ghi nhận lựa chọn.`);
+        }
+      }
+      const saved = await domUtils.waitForCondition(
+        () => controls.every(control => control.kind === 'ESSAY'
+          ? readFreeTextValue(rootEl) === normalizeFreeText(control.value)
+          : selected(control))
+          && stepSchool.questionRecordedState(question.number) === true,
+        4000,
+        80,
+        qCtx.isActive
+      );
+      if (!qCtx.isActive()) return { stopped: true, rootEl, controls };
+      if (!saved) throw new Error(`Câu ${question.number}: phiếu trả lời DOCX chưa xác nhận đã làm.`);
+      return { status: 'ANSWERED', rootEl, controls };
+    }
+
+    const raceQuestion = async (factory, questionNumber) => {
+      let cancelled = false;
+      const qIsActive = () => !cancelled && ctx.isActive() && (!stopAt || Date.now() < stopAt);
+      const qCtx = { ...ctx, isActive: qIsActive };
+      let timer = null;
+      const budget = stopAt ? Math.max(0, Math.min(questionTimeoutMs, stopAt - Date.now())) : questionTimeoutMs;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          cancelled = true;
+          reject(Object.assign(new Error(`Câu ${questionNumber}: quá thời gian xử lý.`), { code: 'QUESTION_TIMEOUT', phase: 'fill' }));
+        }, budget);
+      });
+      try {
+        return await Promise.race([factory(qCtx), timeoutPromise]);
+      } catch (err) {
+        cancelled = true;
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const stopReached = () => !!stopAt && Date.now() >= stopAt;
+
+    for (const plan of prePlans) {
+      if (!ctx.isActive() || stopReached()) return makeResult(true);
+      ctx.sendProgress(plan.question.number, questions.length, `Đang điền câu DOCX ${plan.question.number}/${questions.length}...`);
+      try {
+        const outcome = await raceQuestion(qCtx => processQuestion(plan, qCtx), plan.question.number);
+        if (outcome.stopped) {
+          const cls = classifyDocx(plan.question, plan.entry, outcome.rootEl, true);
+          if (cls !== 'NOT_REACHED') {
+            setStatus(plan.question.number, cls, { phase: 'fill', code: 'STOPPED', reason: 'Dừng giữa chừng khi đang xử lý câu.' });
+          }
+          return makeResult(true);
+        }
+        setStatus(plan.question.number, outcome.status,
+          outcome.reason ? { phase: outcome.phase, code: outcome.code, reason: outcome.reason } : {});
       } catch (err) {
         ctx.debugLogger.log(`câu ${plan.question.number} DOCX LỖI: ${err.message}`);
         if (strict) throw err;
-        failedQuestions.push({ number: plan.question.number, reason: err.message });
+        if (!ctx.isActive() || stopReached()) {
+          const rootEl = docxQuestionRoots().find(el => el.id === plan.question.sourceId);
+          const cls = classifyDocx(plan.question, plan.entry, rootEl, true);
+          if (cls !== 'NOT_REACHED') {
+            setStatus(plan.question.number, cls, { phase: err.phase || 'fill', code: err.code || 'STOPPED', reason: err.message });
+          }
+          return makeResult(true);
+        }
+        const fatalCodes = [err?.code, ...(err?.report?.issues || []).map(issue => issue.code)];
+        if (fatalCodes.includes('PAGE_CHANGED')) throw err;
+        if (!plan.entry.blank) {
+          try {
+            const blankOutcome = await raceQuestion(qCtx => processQuestion({
+              question: plan.question,
+              entry: { ...plan.entry, blank: true },
+              forcedBlank: true,
+              blankReason: err.message,
+              blankCode: err.code || 'FILL_FAILED'
+            }, qCtx), plan.question.number);
+            if (!blankOutcome.stopped) {
+              setStatus(plan.question.number, 'BLANK_FORCED', {
+                phase: err.phase || 'match',
+                code: err.code || 'FILL_FAILED',
+                reason: `${err.message} Đã xác nhận câu còn trống.`
+              });
+              continue;
+            }
+          } catch (_blankError) { /* fall through to state classification */ }
+          if (!ctx.isActive() || stopReached()) return makeResult(true);
+        }
+        const rootEl = docxQuestionRoots().find(el => el.id === plan.question.sourceId);
+        setStatus(plan.question.number, classifyDocx(plan.question, plan.entry, rootEl, false),
+          { phase: err.phase || 'fill', code: err.code || 'FILL_FAILED', reason: err.message });
       }
     }
 
-    return {
-      stopped: false,
-      completed,
-      total: questions.length,
-      skipped: skippedQuestions,
-      failed: failedQuestions
-    };
+    return makeResult(false);
   }
 
   return {
