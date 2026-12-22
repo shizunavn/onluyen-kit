@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fail() { echo "upd: $*" >&2; exit 1; }
+for tool in curl jq sha256sum mktemp; do
+  command -v "$tool" >/dev/null || fail "Thiếu $tool (Termux: pkg install curl jq coreutils)"
+done
+
+dir="$HOME/Downloads"
+if [[ -d "$HOME/storage/downloads" ]]; then dir="$HOME/storage/downloads"; fi
+format=crx
+check=false
+while (( $# )); do
+  case "$1" in
+    --zip) format=zip ;;
+    --check) check=true ;;
+    --dir) [[ -n "${2:-}" ]] || fail "Thiếu thư mục"; dir=$2; shift ;;
+    -h|--help) echo 'upd [--check] [--zip] [--dir DIR]'; exit 0 ;;
+    *) fail "Tham số không hợp lệ: $1" ;;
+  esac
+  shift
+done
+
+repo=shizunavn/onluyen-kit
+get() { curl -q -fsSL --proto '=https' --retry 2 --connect-timeout 15 --max-time 120 "$@"; }
+release=$(get "https://api.github.com/repos/$repo/releases/latest")
+tag=$(jq -er '.tag_name' <<<"$release")
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Tag không hợp lệ"
+name="onluyen-kit-${tag#v}.$format"
+digest=$(jq -er --arg name "$name" '.assets[] | select(.name == $name) | .digest' <<<"$release") ||
+  fail "Chưa có $name hoặc thiếu SHA-256"
+[[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || fail "SHA-256 không hợp lệ"
+valid() { [[ $(sha256sum < "$1") == "${digest#sha256:}  -" ]]; }
+target="$dir/$name"
+if [[ -f $target ]] && valid "$target"; then
+  echo "Đã có bản mới nhất: $target"
+  exit 0
+fi
+echo "Bản mới nhất: $tag ($name)"
+if $check; then exit 0; fi
+mkdir -p -- "$dir"
+tmp=$(mktemp -- "$dir/.onluyen.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+get "https://github.com/$repo/releases/download/$tag/$name" -o "$tmp"
+valid "$tmp" || fail "Sai SHA-256, giữ nguyên file cũ"
+mv -fT -- "$tmp" "$target"
+echo "Đã tải và kiểm tra: $target"

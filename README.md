@@ -19,6 +19,23 @@ Khi kéo code mới về, bấm Reload trên trang quản lý extension và `F5`
 
 Các bản đóng gói CRX và ZIP của extension có trên [GitHub Releases](https://github.com/shizunavn/onluyen-kit/releases). Để dùng CLI và dashboard, clone repo hoặc tải mã nguồn của bản phát hành.
 
+### Tải bản mới trên Linux / Termux
+
+Trong thư mục repo, chạy `bash upd`. Để cài lệnh dùng ở mọi thư mục trên Termux:
+
+```sh
+pkg install bash curl jq coreutils
+termux-setup-storage
+install -m 755 upd "$PREFIX/bin/upd"
+upd
+```
+
+Trên Linux cần Bash, curl, jq và GNU coreutils. Dùng `install -Dm755 upd "$HOME/.local/bin/upd"` nếu thư mục này nằm trong PATH.
+
+- `upd --check` xem bản ổn định mới nhất. `upd --zip` tải ZIP thay cho CRX.
+- Mặc định lưu vào `~/storage/downloads` nếu có, nếu không dùng `~/Downloads`. Dùng `upd --dir "$HOME/Downloads"` để chọn thư mục.
+- Lệnh kiểm tra SHA-256 từ GitHub Releases, bỏ qua file đã đúng và giữ các phiên bản cũ. Mở trình duyệt hỗ trợ extension để cài file vừa tải. Lệnh không sửa CLI, cấu hình hay tài khoản.
+
 ### Orion trên iOS / iPadOS (thử nghiệm)
 
 Orion trên iOS 17+ (`>= 1.5.7`) cho phép cài extension từ file cục bộ:

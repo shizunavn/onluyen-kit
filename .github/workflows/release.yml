@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches: [main]
+    paths: [manifest.json]
     tags:
       - 'v*'
   workflow_dispatch:
@@ -15,6 +17,7 @@ concurrency:
 
 jobs:
   test-and-release:
+    if: github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release v1.7.8'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -84,7 +87,14 @@ jobs:
           else
             tag="v$(node -p "require('./manifest.json').version")"
           fi
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ]; then
+            [ "$tag" = v1.7.8 ] || exit 1
+            if git rev-parse --verify --quiet "refs/tags/$tag"; then
+              echo "::error::Tag already exists"
+              exit 1
+            fi
+            gh release create "$tag" $assets --target "$GITHUB_SHA" --title "OnluyenKit $tag" --generate-notes
+          elif gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" $assets --clobber
           else
             gh release create "$tag" $assets --title "OnluyenKit $tag" --generate-notes
