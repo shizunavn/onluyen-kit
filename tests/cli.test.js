@@ -851,10 +851,62 @@ assert.equal(conflictBank.unresolved[0].code, 'MULTIPLE_MATCHES');
   assert.equal(extracted.difficulties[0].score, 3);
   assert.ok(extracted.warnings.length >= 2, 'conflicts and unmatched difficulty entries warn');
   const cachedEntry = difficulty.normalizeDifficultyEntry({ score: 2.73, source: 'gemini-decisions' }, shortQuestions[0]);
-  const cacheShape = { schemaVersion: 1, rubricVersion: 1, entries: { [difficulty.entryKey(shortQuestions[0])]: cachedEntry } };
+  const cacheShape = {
+    schemaVersion: difficulty.SCHEMA_VERSION,
+    rubricVersion: difficulty.RUBRIC_VERSION,
+    entries: { [difficulty.entryKey(shortQuestions[0])]: cachedEntry }
+  };
   assert.equal(difficulty.validCachedDifficulties(cacheShape, shortQuestions).size, 1);
+  const renumbered = difficulty.validCachedDifficulties(cacheShape, [{ ...shortQuestions[0], number: 9 }]);
+  assert.equal(renumbered.size, 1, 'shuffled question numbers reuse cached difficulty');
+  assert.equal(renumbered.get(difficulty.entryKey(shortQuestions[0])).number, 9, 'reused difficulty follows the current question number');
   assert.equal(difficulty.validCachedDifficulties(cacheShape, [{ ...shortQuestions[0], prompt: 'Nội dung khác hẳn.' }]).size, 0,
     'changed question content invalidates cached difficulty');
+  const legacyCache = { ...cacheShape, schemaVersion: 1 };
+  const legacyReused = difficulty.validCachedDifficulties(legacyCache, shortQuestions);
+  assert.equal(legacyReused.size, 1, 'legacy id-bound difficulty entries still apply');
+  assert.equal(legacyReused.get(difficulty.entryKey(shortQuestions[0])).fingerprint,
+    difficulty.questionFingerprint(shortQuestions[0]), 'legacy entries are refreshed with the content fingerprint');
+  const positionalLegacyQuestion = { ...shortQuestions[0], sourceId: null };
+  const positionalLegacyCache = {
+    schemaVersion: 1, rubricVersion: 1,
+    entries: { [difficulty.entryKey(positionalLegacyQuestion)]: { ...cachedEntry, id: null } }
+  };
+  assert.equal(difficulty.validCachedDifficulties(positionalLegacyCache, [positionalLegacyQuestion]).size, 0,
+    'legacy positional difficulty entries are rejected because question order can shuffle');
+  assert.equal(difficulty.validCachedDifficulties({ ...cacheShape, schemaVersion: 99 }, shortQuestions).size, 0,
+    'unknown difficulty cache schemas are rejected');
+
+  const shuffledChoiceQuestion = {
+    number: 3, sourceId: 'mcq-shuffle', answerType: 'MCQ', prompt: 'Chọn đáp án đúng.',
+    choices: [
+      { label: 'A', text: 'x = 1', math_content: { version: 1, segments: [{ format: 'text', raw: 'x = 1' }] }, images: [] },
+      { label: 'B', text: 'x = 2', math_content: { version: 1, segments: [{ format: 'text', raw: 'x = 2' }] }, images: [] }
+    ],
+    images: []
+  };
+  const mcqEntry = difficulty.normalizeDifficultyEntry({ score: 3, source: 'external-ai' }, shuffledChoiceQuestion);
+  const mcqCache = {
+    schemaVersion: difficulty.SCHEMA_VERSION, rubricVersion: difficulty.RUBRIC_VERSION,
+    entries: { [difficulty.entryKey(shuffledChoiceQuestion)]: mcqEntry }
+  };
+  const reorderedQuestion = {
+    ...shuffledChoiceQuestion,
+    choices: [shuffledChoiceQuestion.choices[1], shuffledChoiceQuestion.choices[0]]
+      .map((choice, index) => ({ ...choice, label: index === 0 ? 'A' : 'B' }))
+  };
+  assert.equal(difficulty.validCachedDifficulties(mcqCache, [reorderedQuestion]).size, 1,
+    'shuffled option order and labels still reuse cached difficulty');
+  const changedChoiceQuestion = {
+    ...shuffledChoiceQuestion,
+    choices: [shuffledChoiceQuestion.choices[0], {
+      ...shuffledChoiceQuestion.choices[1],
+      text: 'x = 5',
+      math_content: { version: 1, segments: [{ format: 'text', raw: 'x = 5' }] }
+    }]
+  };
+  assert.equal(difficulty.validCachedDifficulties(mcqCache, [changedChoiceQuestion]).size, 0,
+    'changed option content invalidates cached difficulty');
 
   const budget = createTokenBudget({ limitPerMinute: 1000 });
   const reservation = budget.reserve(800);

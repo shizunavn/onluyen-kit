@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const math = require('../math-content');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const RUBRIC_VERSION = 1;
 const SCALE_MAX = 4;
 const LABELS = ['Rất dễ', 'Dễ', 'Trung bình', 'Khó', 'Rất khó'];
@@ -53,11 +53,29 @@ function difficultyWeight(score) {
 
 function questionFingerprint(question) {
   if (!question) return null;
-  let sig = null;
-  try { sig = math.signature([question]); } catch (_error) { sig = null; }
-  const imageHashes = [...new Set((question.images || []).map(image => sha256(image?.src || '')))].sort();
-  const choiceImageHashes = [...new Set((question.choices || []).flatMap(choice => (choice.images || []).map(image => sha256(image?.src || ''))))].sort();
-  return sha256(JSON.stringify([sig, imageHashes, choiceImageHashes]));
+  // Onluyen shuffles question and choice order per account, so only canonical
+  // content belongs in the fingerprint. Options are compared as a sorted set.
+  const sourceKey = value => {
+    try {
+      return math.sourceFingerprint(value ?? '');
+    } catch (_error) {
+      return null;
+    }
+  };
+  const imageHashes = values => [...new Set((values || []).map(image => sha256(image?.src || '')))].sort();
+  const choices = (question.choices || [])
+    .map(choice => JSON.stringify([
+      sourceKey(choice?.math_content || choice?.text || ''),
+      imageHashes(choice?.images)
+    ]))
+    .sort();
+  return sha256(JSON.stringify([
+    question.sourceId != null ? String(question.sourceId) : null,
+    question.answerType || null,
+    sourceKey(question.math_content?.question || question.prompt || ''),
+    imageHashes(question.images),
+    choices
+  ]));
 }
 
 function entryKey(question) {
@@ -159,17 +177,32 @@ function writeDifficultyCache(file, cache) {
 }
 
 // A cached entry is only usable when schema/rubric match and the question
-// fingerprint (content + image hashes) is unchanged.
+// fingerprint (content + image hashes) is unchanged. The returned entry uses
+// the current question's number/id so shuffled exams map difficulty correctly.
+// Legacy schema 1 fingerprinted per-account order/labels; only id-bound entries
+// are migrated (never positional `n:` keys) and get a fresh fingerprint.
 function validCachedDifficulties(cache, questions) {
   const valid = new Map();
-  if (!cache || cache.schemaVersion !== SCHEMA_VERSION || cache.rubricVersion !== RUBRIC_VERSION) return valid;
+  if (!cache || cache.rubricVersion !== RUBRIC_VERSION) return valid;
+  const schema = cache.schemaVersion;
+  if (schema !== SCHEMA_VERSION && schema !== 1) return valid;
   for (const question of questions || []) {
     if (question.answerType === 'ESSAY') continue;
     const key = entryKey(question);
     const entry = cache.entries?.[key];
     if (!entry || !Number.isFinite(entry.score) || entry.score < 0 || entry.score > SCALE_MAX) continue;
-    if (entry.fingerprint !== questionFingerprint(question)) continue;
-    valid.set(key, entry);
+    const liveFingerprint = questionFingerprint(question);
+    if (schema === SCHEMA_VERSION) {
+      if (entry.fingerprint !== liveFingerprint) continue;
+    } else if (!question.sourceId || String(entry.id || '') !== String(question.sourceId)) {
+      continue;
+    }
+    valid.set(key, {
+      ...entry,
+      number: question.number,
+      id: question.sourceId || entry.id || null,
+      fingerprint: liveFingerprint
+    });
   }
   return valid;
 }

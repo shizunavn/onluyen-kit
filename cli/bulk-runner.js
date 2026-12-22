@@ -980,7 +980,8 @@ async function resolveQuestionDifficulties({ questions, testId, context = {}, ra
   const cacheFile = testId ? difficulty.difficultyCacheFile(testId, ROOT) : null;
   let cache = cacheFile ? difficulty.readDifficultyCache(cacheFile) : null;
   const byNumber = new Map();
-  for (const entry of difficulty.validCachedDifficulties(cache, eligible).values()) byNumber.set(entry.number, entry);
+  const cachedEntries = difficulty.validCachedDifficulties(cache, eligible);
+  for (const entry of cachedEntries.values()) byNumber.set(entry.number, entry);
 
   const external = difficulty.extractDifficultiesFromAnswers(rawEntries, eligible, { source: 'external-ai' });
   for (const warning of external.warnings) log(`  Cảnh báo độ khó: ${warning}`);
@@ -1020,9 +1021,14 @@ async function resolveQuestionDifficulties({ questions, testId, context = {}, ra
     else if (!context.apiKeys?.length) log('  Cảnh báo độ khó: chưa có Gemini API key, dùng trọng số trung bình/trung tính.');
   }
 
-  if (cacheFile && (external.difficulties.length || fetched.length)) {
+  const needsLegacyUpgrade = !!cache && cache.schemaVersion !== difficulty.SCHEMA_VERSION && cachedEntries.size > 0;
+  if (cacheFile && (needsLegacyUpgrade || external.difficulties.length || fetched.length)) {
     try {
-      const merged = difficulty.mergeDifficultyEntries(cache || difficulty.emptyCache(testId), [...external.difficulties, ...fetched]);
+      const merged = difficulty.mergeDifficultyEntries(cache || difficulty.emptyCache(testId), [
+        ...cachedEntries.values(),
+        ...external.difficulties,
+        ...fetched
+      ]);
       difficulty.writeDifficultyCache(cacheFile, merged);
       cache = merged;
     } catch (error) {
