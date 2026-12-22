@@ -54,6 +54,44 @@ async function main() {
     passed += 1;
     console.log('ok token exchange sets an HttpOnly SameSite=Strict cookie');
 
+    const fromApp = await request(port, `/?token=${TOKEN}`, {
+      headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' }
+    });
+    assert.equal(fromApp.status, 200);
+    assert.match(fromApp.text, /http-equiv="refresh" content="0;url=\/"/);
+    assert.ok(!fromApp.text.includes(TOKEN));
+    assert.match(String(fromApp.headers['set-cookie']), /HttpOnly; SameSite=Strict/);
+    assert.equal(fromApp.headers['referrer-policy'], 'no-referrer');
+    assert.equal(fromApp.headers['cache-control'], 'no-store');
+    check('external browser navigation establishes a local document before loading the dashboard');
+
+    const login = await request(port, '/');
+    assert.equal(login.status, 401);
+    assert.match(login.text, /action="\/session"/);
+    assert.ok(!login.text.includes(TOKEN));
+    const origin = `http://127.0.0.1:${port}`;
+    const signIn = (access, headers = {}) => request(port, '/session', {
+      method: 'POST', form: { access }, headers: { origin, ...headers }
+    });
+    for (const access of [TOKEN, app.url]) {
+      const valid = await signIn(access);
+      assert.equal(valid.status, 200);
+      assert.match(String(valid.headers['set-cookie']), /HttpOnly; SameSite=Strict/);
+      assert.ok(!valid.text.includes(TOKEN));
+    }
+    for (const access of ['invalid', `http://127.0.0.1:1/?token=${TOKEN}`]) {
+      const invalid = await signIn(access);
+      assert.equal(invalid.status, 401);
+      assert.ok(!invalid.headers['set-cookie']);
+    }
+    for (const headers of [{ origin: 'http://evil.test' }, { origin: 'null' },
+      { 'sec-fetch-site': 'cross-site' }, { host: 'evil.test' }]) {
+      const denied = await signIn(TOKEN, headers);
+      assert.equal(denied.status, 403);
+      assert.ok(!denied.headers['set-cookie']);
+    }
+    check('dashboard login accepts a local link or token and rejects foreign form requests');
+
     const rejected = await request(port, '/?token=wrong-token');
     assert.equal(rejected.status, 401);
 
@@ -571,10 +609,11 @@ function seed(tmp) {
 }
 
 function request(port, rawPath, options = {}) {
-  const body = options.body === undefined ? null : JSON.stringify(options.body);
+  const body = options.form ? new URLSearchParams(options.form).toString()
+    : options.body === undefined ? null : JSON.stringify(options.body);
   const headers = { ...(options.headers || {}) };
   if (body) {
-    headers['content-type'] = 'application/json';
+    headers['content-type'] = options.form ? 'application/x-www-form-urlencoded' : 'application/json';
     headers['content-length'] = Buffer.byteLength(body);
   }
   if (options.origin) headers.origin = options.origin;

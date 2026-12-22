@@ -17,9 +17,54 @@ const BASE_HEADERS = {
   'Content-Security-Policy': CSP
 };
 
-const UNAUTHORIZED_HTML = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-  + '<title>OnluyenKit Dashboard</title><h1>Không có quyền truy cập…</h1>'
-  + '<p>Hãy mở dashboard bằng đường dẫn có token mà CLI đã in ra.</p>';
+const PAGE_HEAD = '<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+  + '<title>OnluyenKit Dashboard</title>';
+
+function showLogin(res, invalid = false) {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.writeHead(401, {
+    ...BASE_HEADERS,
+    'Content-Security-Policy': CSP.replace("form-action 'none'", "form-action 'self'"),
+    'Referrer-Policy': 'same-origin'
+  });
+  res.end(PAGE_HEAD + '<main><h1>Mở OnluyenKit</h1>'
+    + (invalid ? '<p role="alert">Token không đúng hoặc đã hết hạn.</p>' : '')
+    + '<p>Dán cả đường dẫn sau chữ <b>OnluyenKit Dashboard</b> trong Termux hoặc cửa sổ lệnh đang chạy. Mỗi lần khởi động lại sẽ có link mới.</p>'
+    + '<form method="post" action="/session" autocomplete="off">'
+    + '<label>Đường dẫn hoặc token<br><input type="password" name="access" required maxlength="4096" autocomplete="off"></label> '
+    + '<button type="submit">Mở dashboard</button></form>'
+    + '<p>Nếu trang này hiện lại, hãy cho phép cookie cho 127.0.0.1. Giữ kín đường dẫn của bạn.</p></main></html>');
+}
+
+function startSession(res, token, navigation) {
+  const headers = {
+    ...BASE_HEADERS,
+    'Set-Cookie': `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`
+  };
+  if (navigation) {
+    // A 302 from an external app can keep the next request cross-site, omitting
+    // the Strict cookie. Commit a local document before navigating to the app.
+    res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(PAGE_HEAD + '<meta http-equiv="refresh" content="0;url=/"><a href="/">Mở dashboard</a></html>');
+    return;
+  }
+  res.writeHead(302, { ...headers, Location: '/', 'Content-Length': 0 });
+  res.end();
+}
+
+async function readAccess(req, origin) {
+  let body = '';
+  for await (const chunk of req) {
+    if (body.length + chunk.length > 16384) return '';
+    body += chunk.toString('ascii');
+  }
+  const value = (new URLSearchParams(body).get('access') || '').trim();
+  if (!value.startsWith('http://')) return value;
+  try {
+    const url = new URL(value);
+    return url.origin === origin && url.pathname === '/' ? url.searchParams.get('token') : '';
+  } catch { return ''; }
+}
 
 function httpError(status, code, message) {
   const error = new Error(message);
@@ -188,17 +233,30 @@ function createRequestHandler({ root, token, runManager, verifyManager, scoreMan
       return;
     }
 
-    if (method === 'GET' && pathname === '/') {
-      const provided = url.searchParams.get('token');
-      if (provided && safeEqual(provided, token)) {
-        const cookie = `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`;
-        res.writeHead(302, {
-          ...BASE_HEADERS,
-          'Location': '/',
-          'Set-Cookie': cookie,
-          'Content-Length': 0
-        });
-        res.end();
+    const expectedOrigin = `http://127.0.0.1:${req.socket.localPort}`;
+    const crossSite = String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site';
+    if (pathname === '/' || pathname === '/session') {
+      if (`http://${req.headers.host}` !== expectedOrigin) {
+        htmlError(res, 403, 'Địa chỉ dashboard không hợp lệ.');
+        return;
+      }
+      if (method === 'POST' && pathname === '/session') {
+        if (req.headers.origin !== expectedOrigin || crossSite ||
+            req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') {
+          htmlError(res, 403, 'Yêu cầu bị từ chối.');
+          return;
+        }
+        const provided = await readAccess(req, expectedOrigin);
+        if (provided && safeEqual(provided, token)) startSession(res, token, true);
+        else showLogin(res, true);
+        return;
+      }
+      if (method === 'GET' && pathname === '/' && url.searchParams.has('token')) {
+        const provided = url.searchParams.get('token');
+        if (provided && safeEqual(provided, token)) {
+          const navigation = req.headers['sec-fetch-mode'] === 'navigate' || /text\/html/i.test(req.headers.accept || '');
+          startSession(res, token, navigation);
+        } else showLogin(res, true);
         return;
       }
     }
@@ -206,19 +264,19 @@ function createRequestHandler({ root, token, runManager, verifyManager, scoreMan
     const cookies = parseCookies(req.headers.cookie);
     const session = !!cookies[COOKIE_NAME] && safeEqual(cookies[COOKIE_NAME], token);
     if (!session) {
-      send(res, 401, 'text/html; charset=utf-8', UNAUTHORIZED_HTML);
+      if (method === 'GET' && pathname === '/') showLogin(res);
+      else send(res, 401, 'text/html; charset=utf-8', PAGE_HEAD + '<p>Phiên đã hết hạn. Hãy mở lại dashboard.</p></html>');
       return;
     }
 
     const isApi = pathname === '/api' || pathname.startsWith('/api/');
     const origin = req.headers.origin;
-    const expectedOrigin = `http://127.0.0.1:${req.socket && req.socket.localPort ? req.socket.localPort : ''}`;
     if (origin && origin !== expectedOrigin) {
       if (isApi) apiError(res, 403, 'FORBIDDEN', 'Yêu cầu bị từ chối.');
       else htmlError(res, 403, 'Yêu cầu bị từ chối.');
       return;
     }
-    if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+    if (crossSite) {
       if (isApi) apiError(res, 403, 'FORBIDDEN', 'Yêu cầu bị từ chối.');
       else htmlError(res, 403, 'Yêu cầu bị từ chối.');
       return;
