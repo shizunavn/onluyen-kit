@@ -3,7 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const puppeteer = require('puppeteer');
+const browserRuntime = require('./browser');
 const accountVault = require('./account-vault');
 const bulkRunner = require('./bulk-runner');
 
@@ -166,12 +166,7 @@ async function handleVerify(opts) {
   if (!executablePath) throw new Error('Không tìm thấy Chrome hoặc Edge. Có thể đặt biến CHROME_PATH.');
 
   console.log(`Kiểm tra đăng nhập ${accounts.length} tài khoản (${headless ? 'headless' : 'headed'} · ${Math.min(concurrency, accounts.length)} luồng song song)...`);
-  const browser = await puppeteer.launch({
-    executablePath,
-    headless,
-    defaultViewport: null,
-    args: headless ? [] : ['--start-maximized']
-  });
+  const browser = await browserRuntime.launchBrowser(executablePath, headless);
 
   const startedAt = Date.now();
   const statusUpdates = [];

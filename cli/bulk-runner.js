@@ -6,7 +6,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
-const puppeteer = require('puppeteer');
+const browserRuntime = require('./browser');
 const math = require('../math-content');
 const domUtils = require('../core/dom-utils');
 const contentExtract = require('../core/content-extract');
@@ -119,7 +119,7 @@ function parseArgs(argv) {
     concurrency: 2,
     prescanConcurrency: 3,
     submit: false,
-    headless: false,
+    headless: browserRuntime.defaultHeadless(),
     force: false,
     noPaste: false
   };
@@ -1181,8 +1181,8 @@ function copyTextToClipboard(text) {
     return false;
   }
   try {
-    if (process.platform === 'darwin') {
-      childProcess.execFileSync('pbcopy', [], { input: value, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'] });
+    if (process.platform === 'darwin' || browserRuntime.isTermux()) {
+      childProcess.execFileSync(browserRuntime.isTermux() ? 'termux-clipboard-set' : 'pbcopy', [], { input: value, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'] });
       return true;
     }
   } catch (_clipboardError) {}
@@ -1467,14 +1467,7 @@ function askHidden(label) {
 }
 
 function chromeExecutable() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
-  ].filter(Boolean);
-  return candidates.find(candidate => fs.existsSync(candidate));
+  return browserRuntime.detectChrome().path;
 }
 
 async function firstElement(page, selectors) {
@@ -2242,12 +2235,7 @@ async function prescanAccountsForHistory(options) {
   const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 3, options.accounts.length || 1));
   console.log(`\n[Quét trước] Đang quét ${options.accounts.length} tài khoản (${concurrency} luồng song song, chỉ đọc, không bấm Bắt đầu bài chưa làm)...`);
   const ownBrowser = !options.sharedBrowser;
-  const browser = options.sharedBrowser || await puppeteer.launch({
-    executablePath: options.executablePath,
-    headless: options.headless,
-    defaultViewport: null,
-    args: options.headless ? [] : ['--start-maximized']
-  });
+  const browser = options.sharedBrowser || await browserRuntime.launchBrowser(options.executablePath, options.headless);
   const historyCoordinator = createSolveCoordinator();
   const vaultUpdates = [];
 
@@ -3029,12 +3017,7 @@ async function runAccountSession(options) {
       browserContext = await options.sharedBrowser.createBrowserContext();
       page = await browserContext.newPage();
     } else {
-      ownBrowser = await puppeteer.launch({
-        executablePath: options.executablePath,
-        headless: options.headless,
-        defaultViewport: null,
-        args: options.headless ? [] : ['--start-maximized']
-      });
+      ownBrowser = await browserRuntime.launchBrowser(options.executablePath, options.headless);
       page = await ownBrowser.newPage();
     }
     await page.evaluateOnNewDocument(INJECT_SOURCE);
@@ -3169,6 +3152,7 @@ async function main() {
   const rawArgs = parseArgs(process.argv.slice(2));
   const runnerConfig = loadRunnerConfig(rawArgs.configFile);
   const args = resolveRunnerOptions(rawArgs, runnerConfig);
+  if (browserRuntime.defaultHeadless()) args.headless = true;
   const links = args.urls.length ? validateLinks(args.urls, '--url') : readLinks(args.links);
   const answerBank = loadAnswerBank(answerFilesFromArgs(args));
   const geminiArgs = args.configFile ? { ...args, geminiConfigs: [...args.geminiConfigs, args.configFile] } : args;
@@ -3196,12 +3180,7 @@ async function main() {
   }
 
   if (batchAccounts?.length) {
-    const sharedBrowser = await puppeteer.launch({
-      executablePath,
-      headless: args.headless,
-      defaultViewport: null,
-      args: args.headless ? [] : ['--start-maximized']
-    });
+    const sharedBrowser = await browserRuntime.launchBrowser(executablePath, args.headless);
     const sessionsByAccount = new Map();
 
     try {

@@ -3,7 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const puppeteer = require('puppeteer');
+const browserRuntime = require('./browser');
 const accountVault = require('./account-vault');
 const bulkRunner = require('./bulk-runner');
 const scoreUtils = require('./score-utils');
@@ -183,12 +183,7 @@ async function refreshPendingScores(options = {}) {
   if (!executablePath) throw new Error('Không tìm thấy Chrome hoặc Edge. Có thể đặt biến CHROME_PATH.');
   const headless = options.headless !== false;
   const concurrency = Math.max(1, Math.min(4, Number(options.concurrency) || 2));
-  const browser = options.browser || await puppeteer.launch({
-    executablePath,
-    headless,
-    defaultViewport: null,
-    args: headless ? [] : ['--start-maximized']
-  });
+  const browser = options.browser || await browserRuntime.launchBrowser(executablePath, headless);
 
   const resolved = new Map();
   let failedAccounts = 0;

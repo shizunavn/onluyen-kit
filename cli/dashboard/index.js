@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
+const { isTermux } = require('../browser');
 const http = require('node:http');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -147,8 +148,9 @@ function openBrowser(url) {
     } else if (process.platform === 'darwin') {
       child = spawn('open', [url], { detached: true, stdio: 'ignore' });
     } else {
-      child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+      child = spawn(isTermux() ? 'termux-open-url' : 'xdg-open', [url], { detached: true, stdio: 'ignore' });
     }
+    child.on('error', () => console.warn('Hãy mở URL dashboard đã in ở trên.'));
     child.unref();
   } catch (_error) {
     // ignore

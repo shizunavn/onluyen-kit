@@ -3,7 +3,7 @@
 const { resolveTargets } = require('../submission-targets');
 
 const fs = require('node:fs');
-const os = require('node:os');
+const { detectChrome, defaultHeadless } = require('../browser');
 const path = require('node:path');
 const accountVault = require('../account-vault');
 const scoreUtils = require('../score-utils');
@@ -14,7 +14,7 @@ const MODES = ['api', 'prompt', 'ask'];
 const LINKS_FILE = 'bulk-tests.txt';
 
 const DEFAULT_CONFIG = Object.freeze({
-  headless: false,
+  headless: defaultHeadless(),
   concurrency: 2,
   prescan: true,
   prescanConcurrency: 3,
@@ -869,60 +869,6 @@ function readLog(root, name) {
     counts: summarizeResults(results),
     rows
   };
-}
-
-function findExecutable(dir, names, depth) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch (_error) {
-    return null;
-  }
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    if (names.includes(entry.name.toLowerCase())) return path.join(dir, entry.name);
-  }
-  if (depth <= 0) return null;
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const found = findExecutable(path.join(dir, entry.name), names, depth - 1);
-    if (found) return found;
-  }
-  return null;
-}
-
-function detectChrome() {
-  const envPath = process.env.CHROME_PATH || process.env.PUPPETEER_EXECUTABLE_PATH;
-  if (envPath && fs.existsSync(envPath)) return { path: envPath, source: 'env' };
-
-  const candidates = [];
-  if (process.platform === 'win32') {
-    const windowsNames = ['chrome.exe', 'msedge.exe'];
-    for (const base of [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]) {
-      if (!base) continue;
-      candidates.push(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'));
-      candidates.push(path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
-      candidates.push(...windowsNames.map(name => path.join(base, 'Chromium', name)));
-    }
-  } else if (process.platform === 'darwin') {
-    candidates.push(
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-      '/Applications/Chromium.app/Contents/MacOS/Chromium'
-    );
-  } else {
-    candidates.push('/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser');
-  }
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) return { path: candidate, source: 'system' };
-  }
-
-  const cacheDir = process.env.PUPPETEER_CACHE_DIR || path.join(os.homedir(), '.cache', 'puppeteer');
-  const cached = findExecutable(cacheDir, ['chrome.exe', 'chrome'], 4);
-  if (cached) return { path: cached, source: 'puppeteer' };
-
-  return { path: null, source: null };
 }
 
 function readState(root, active) {

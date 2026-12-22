@@ -19,6 +19,38 @@ Khi kéo code mới về, bấm Reload trên trang quản lý extension và `F5`
 
 Các bản đóng gói CRX và ZIP của extension có trên [GitHub Releases](https://github.com/shizunavn/onluyen-kit/releases). Để dùng CLI và dashboard, clone repo hoặc tải mã nguồn của bản phát hành.
 
+### Android / Termux – CLI và dashboard
+
+Chạy trong HOME của Termux, không cần root hoặc cài CRX. Lần đầu:
+
+```bash
+cd "$HOME"
+pkg install -y git
+git clone https://github.com/shizunavn/onluyen-kit.git
+cd onluyen-kit
+bash start.sh dashboard
+```
+
+Nếu đã clone, vào thư mục repo và chạy `git pull --ff-only`, sau đó `bash start.sh dashboard`. Trên Termux, launcher tự kiểm tra Node.js 22.12+, npm, công cụ tải file, Chromium từ x11-repo và các gói npm trong lockfile. Lần đầu có thể tải nhiều dữ liệu. Puppeteer dùng Chromium của Termux, không tải Chrome desktop. Nếu trình duyệt Android không tự mở dashboard, mở URL 127.0.0.1 in tại terminal và giữ phiên Termux đang chạy. Giữ kín URL chứa token.
+
+1. Thêm tài khoản và đường dẫn bài trong dashboard. Cấu hình khóa Gemini nếu muốn giải tự động bằng API. Đề có thể được gửi tới Gemini. Cũng có thể dùng đáp án có sẵn hoặc chọn chế độ prompt từ menu.
+2. Quét trước với `bash start.sh scan`. Dùng `bash start.sh auto --account TEN` để chạy thử một tài khoản. Nếu bỏ `--account TEN`, lệnh auto chọn mọi tài khoản đang bật. Chạy thử có thể mở đề và làm đồng hồ bắt đầu chạy.
+3. Chỉ dùng `bash start.sh auto --account TEN --submit` khi muốn nộp thật. Runner có thể nộp cả khi còn câu trống. Xem kết quả và nhật ký trong dashboard.
+
+| Lệnh | Công dụng |
+| --- | --- |
+| `bash start.sh` | Menu tương tác như start.bat |
+| `bash start.sh accounts add` | Nhập tài khoản tại terminal |
+| `bash start.sh accounts verify --all` | Kiểm tra đăng nhập |
+| `bash start.sh auto -j 1 --prescan-concurrency 1` | Chạy thử tuần tự để giảm tải |
+| `bash start.sh bulk --mode prompt --dry-run` | Chuyển tùy chọn trực tiếp cho runner |
+| `bash start.sh scores` | Đọc lại điểm |
+| `bash start.sh doctor` | Mở trang thử cục bộ và kiểm tra nhập liệu |
+| `bash start.sh setup` | Cài lại gói npm và kiểm tra trình duyệt |
+| `bash start.sh upd` | Tải CRX mới nhất. Cập nhật CLI bằng Git |
+
+Không có DISPLAY thì Chromium tự chạy ẩn. Để hiện cửa sổ cần phiên X11 đang hoạt động và DISPLAY hợp lệ. Riêng Termux, Chromium chạy với `--no-sandbox`, chỉ dùng với nguồn tin cậy. Sao chép prompt vào clipboard cần ứng dụng Termux:API và gói termux-api tùy chọn. Prompt vẫn được lưu ra file khi không có clipboard. Android có thể dừng tiến trình nền. Kho tài khoản mặc định trên Android dùng keyfile trong thư mục riêng, không chép vault Windows dùng DPAPI sang Android.
+
 ### Tải bản mới trên Linux / Termux
 
 Trong thư mục repo, chạy `bash upd`. Để cài lệnh dùng ở mọi thư mục trên Termux:
@@ -46,7 +78,7 @@ Orion trên iOS 17+ (`>= 1.5.7`) cho phép cài extension từ file cục bộ:
 
 Khóa ký được tạo một lần tại `dist/crx-key.pem` để giữ nguyên Extension ID qua các bản cập nhật (`dist/` đã nằm trong `.gitignore`, không commit file này). Xóa khóa rồi chạy lại `npm run pack` nếu muốn tạo ID mới.
 
-Bản chạy trên Orion iOS chưa được kiểm thử thực tế đầy đủ cho các trường hợp nhập liệu `SHORT`, clipboard, tải file hoặc khi iOS tạm dừng tiến trình nền. Nếu phiên bị ngắt giữa chừng, mở lại popup và bấm Tiếp tục để chạy từ câu đang dở. CLI Puppeteer và `npm test` chỉ chạy trên desktop.
+Bản chạy trên Orion iOS chưa được kiểm thử thực tế đầy đủ cho các trường hợp nhập liệu `SHORT`, clipboard, tải file hoặc khi iOS tạm dừng tiến trình nền. Nếu phiên bị ngắt giữa chừng, mở lại popup và bấm Tiếp tục để chạy từ câu đang dở. Trên Android, xem hướng dẫn Termux ở trên.
 
 ## Cách dùng Extension
 
@@ -85,7 +117,7 @@ Popup có thêm ba mục phụ: Kiểm tra toàn bộ đề / Xuất báo cáo l
 
 ## Chạy hàng loạt (CLI & Dashboard)
 
-Phần tùy chọn dành cho desktop khi cần chạy nhiều bài hoặc nhiều tài khoản bằng Puppeteer. Yêu cầu Node.js `22.12+` và Chrome hoặc Edge cài sẵn.
+Phần tùy chọn khi cần chạy nhiều bài hoặc nhiều tài khoản bằng Puppeteer. Yêu cầu Node.js `22.12+` và Chrome hoặc Edge cài sẵn.
 
 ```sh
 npm ci
@@ -108,7 +140,7 @@ Server chỉ lắng nghe trên `127.0.0.1`, xác thực bằng token một lần
 
 ### Quản lý nhiều tài khoản
 
-Danh sách tài khoản được mã hóa bằng AES-256-GCM (kết hợp Windows DPAPI):
+Danh sách tài khoản được mã hóa bằng AES-256-GCM (DPAPI trên Windows, keyfile mặc định trên Termux):
 
 ```sh
 node cli/accounts.js add                      # Thêm 1 tài khoản (ẩn mật khẩu khi nhập)
