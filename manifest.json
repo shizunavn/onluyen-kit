@@ -11,6 +11,7 @@
   ],
   "host_permissions": [
     "https://app.onluyen.vn/*",
+    "https://thi.onluyen.vn/*",
     "https://generativelanguage.googleapis.com/*",
     "https://*/*"
   ],
@@ -40,6 +41,17 @@
         "adapters/history.js",
         "adapters/registry.js",
         "content.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://thi.onluyen.vn/*"
+      ],
+      "js": [
+        "thi-guard.js",
+        "adapters/exam-school.js",
+        "content-exam.js"
       ],
       "run_at": "document_start"
     }

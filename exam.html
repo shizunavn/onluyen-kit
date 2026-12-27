@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OnluyenKit — Form thi exam-school</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a1220;
+      --surface: #111c2d;
+      --surface-2: #16243a;
+      --surface-3: #1b2b45;
+      --line: #22334c;
+      --line-soft: #1a2740;
+      --text: #e8f0fb;
+      --muted: #93a6c0;
+      --accent: #4c8dff;
+      --green: #2fbf71;
+      --amber: #f0b429;
+      --red: #e5484d;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at 100% 0, #16304f 0, var(--bg) 42%) no-repeat, var(--bg);
+      color: var(--text);
+      font: 13px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    header {
+      position: sticky; top: 0; z-index: 10;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--line);
+      background: #0b1524f2;
+      backdrop-filter: blur(6px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .logo {
+      display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 auto;
+      border-radius: 10px; background: linear-gradient(135deg, #3f83f8, #1d4ea8);
+      color: #fff; font-size: 12px; font-weight: 800; letter-spacing: .5px;
+    }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 700; }
+    .brand p { margin: 0; color: var(--muted); font-size: 11px; }
+    .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .conn { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; max-width: 520px; }
+    .dot { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: #64748b; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 0 3px #22c55e26; }
+    .dot.bad { background: var(--red); box-shadow: 0 0 0 3px #ef444426; }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 0 3px #f0b42926; }
+
+    main {
+      display: grid; grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); gap: 16px;
+      max-width: 1160px; margin: 0 auto; padding: 16px 18px 40px;
+    }
+    .side { display: grid; gap: 14px; align-content: start; position: sticky; top: 72px; }
+    .card {
+      padding: 13px; border: 1px solid var(--line); border-radius: var(--radius);
+      background: linear-gradient(180deg, #111c2def, #0e1826ef);
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; flex-wrap: wrap; }
+    .card-head h2 { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #9db3d0; }
+    .pill {
+      display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid #2a4e7c; border-radius: 999px;
+      color: #bcd5f4; font-size: 11px; line-height: 1.2; white-space: nowrap;
+    }
+    .pill.green { border-color: #1b6338; color: #6ee7a8; background: #0d3820; }
+    .pill.amber { border-color: #92400e; color: #fde68a; background: #2d1b06; }
+    .pill.red { border-color: #7f2d3a; color: #fecaca; background: #451a1a; }
+    .block { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    .block strong { color: var(--text); font-weight: 600; }
+    .line { overflow-wrap: anywhere; }
+    .line.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; }
+    .notice {
+      margin-top: 8px; padding: 8px 10px; border: 1px solid #92400e; border-radius: 9px;
+      background: #2d1b06; color: #fde68a; font-size: 12px; line-height: 1.45;
+    }
+    .notice.red { border-color: #7f2d3a; background: #451a1a; color: #fecaca; }
+    .notice.info { border-color: #2a4e7c; background: #103454; color: #bfe8ff; }
+    .notice.ok { border-color: #1b6338; background: #0d3820; color: #bbf7d0; }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.45; margin: 6px 0 0; }
+    .hint.warn { color: #fde68a; }
+    .hint.bad { color: #fecaca; }
+    .hint.ok { color: #bbf7d0; }
+
+    button {
+      min-height: 36px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
+      background: var(--surface-2); color: var(--text); cursor: pointer;
+      font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.3;
+      transition: background-color .15s, border-color .15s;
+    }
+    button:hover:not(:disabled) { background: var(--surface-3); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #2b6de0, #1d4ed8); border-color: #2964cf; color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #3577ea, #2558e0); }
+    .btn-go {
+      background: linear-gradient(135deg, #35cc7c, #1c9d59); border-color: #24a862; color: #04140b;
+    }
+    .btn-go:hover:not(:disabled) { background: linear-gradient(135deg, #45d98a, #22a862); }
+    .btn-danger { background: #3a1419; border-color: #a33a45; color: #ffc2c7; }
+    .btn-danger:hover:not(:disabled) { background: #4a181f; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn-row > button { flex: 1 1 120px; }
+    .btn-block { width: 100%; }
+    .mt-8 { margin-top: 8px; }
+    .mt-10 { margin-top: 10px; }
+    .row-tight { flex: 0 0 auto; }
+
+    textarea {
+      width: 100%; min-height: 92px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
+      background: #081324; color: var(--text); font: inherit; font-size: 12px; resize: vertical; outline: none;
+    }
+    textarea:focus { border-color: var(--accent); }
+    textarea::placeholder { color: #6d829e; }
+    .field-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11.5px; }
+
+    progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+
+    .action-result { display: grid; gap: 4px; margin-top: 10px; max-height: 280px; overflow: auto; }
+    .result-line { padding: 5px 8px; border: 1px solid var(--line-soft); border-radius: 7px; background: #081324; font-size: 12px; overflow-wrap: anywhere; }
+    .result-line.ok { border-color: #1b6338; color: #bbf7d0; background: #0d3820; }
+    .result-line.bad { border-color: #7f2d3a; color: #fecaca; background: #451a1a; }
+    .result-line.warn { border-color: #92400e; color: #fde68a; background: #2d1b06; }
+
+    .questions-card { min-width: 0; }
+    .questions-list { display: grid; gap: 12px; }
+    .empty-questions { padding: 18px 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); text-align: center; font-size: 12.5px; }
+    .q-card { padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: #0d1828; }
+    .q-card.answered { border-color: #1b6338; }
+    .q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .q-number { font-weight: 700; font-size: 12.5px; color: #cfe0f5; }
+    .q-status { margin-left: auto; font-size: 11px; color: var(--muted); }
+    .q-status.ok { color: #6ee7a8; }
+    .q-status.bad { color: #fecaca; }
+    .q-content { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--text); margin-bottom: 9px; }
+    .q-section { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .options { display: grid; gap: 6px; }
+    .opt {
+      display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border: 1px solid var(--line-soft);
+      border-radius: 9px; background: #081324; cursor: pointer; font-size: 12.5px;
+    }
+    .opt:hover { border-color: #2a4e7c; }
+    .opt input { margin: 2px 0 0; flex: 0 0 auto; accent-color: var(--accent); width: 15px; height: 15px; }
+    .opt-letter { font-weight: 700; color: #a9c8f5; flex: 0 0 auto; }
+    .opt-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .opt.selected { border-color: var(--accent); background: #10233f; }
+    .opt.disabled { opacity: .55; cursor: not-allowed; }
+    .no-options { font-size: 12px; color: #fde68a; }
+
+    @media (max-width: 880px) {
+      main { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+      .side { position: static; }
+      header { padding: 10px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">OK</div>
+      <div>
+        <h1>Form thi exam-school</h1>
+        <p>OnluyenKit · thi.onluyen.vn — đọc đề, chọn đáp án, điền bài &amp; nộp đúng cửa sổ thời gian</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="conn">
+        <span id="connDot" class="dot" aria-hidden="true"></span>
+        <span id="connText" role="status" aria-live="polite">Đang tìm tab thi...</span>
+      </div>
+      <button id="btnFindTab" type="button">Tìm lại tab</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="side">
+      <section class="card">
+        <div class="card-head">
+          <h2>Trang thi</h2>
+          <span id="routePill" class="pill">chưa rõ route</span>
+        </div>
+        <div id="tabInfo" class="block"></div>
+        <div id="debugWarning" class="notice red" hidden></div>
+        <div id="blockerInfo" class="notice" hidden></div>
+        <div id="routeInfo" class="hint" hidden></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Bắt đầu bài thi</h2>
+          <span id="startPill" class="pill">chờ bắt đầu</span>
+        </div>
+        <button id="btnStartExam" class="btn-danger btn-block" type="button" disabled>Bắt đầu bài thi (gọi API /test/start)</button>
+        <p id="startHint" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Thời gian &amp; nộp bài</h2>
+          <span id="timingPill" class="pill">chưa có timing</span>
+        </div>
+        <div id="timingBox" class="block"></div>
+        <div id="gateLine" class="hint"></div>
+        <progress id="timeProgress" max="100" value="0" hidden></progress>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Đề &amp; lưu file</h2>
+          <span id="snapshotPill" class="pill">0 câu</span>
+        </div>
+        <div id="snapshotSummary" class="block"></div>
+        <div id="savedLine" class="hint"></div>
+        <div class="btn-row mt-10">
+          <button id="btnReloadSnapshot" type="button">Tải lại đề</button>
+          <button id="btnDownloadJson" type="button">Lưu đề JSON</button>
+          <button id="btnDownloadMd" type="button">Lưu đề MD</button>
+        </div>
+        <div id="snapshotFeedback" class="hint"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Nhập đáp án</h2>
+        </div>
+        <label class="field-label" for="answerKeyInput">Dán key dạng <code>1A 2B 3C...</code> hoặc JSON</label>
+        <textarea id="answerKeyInput" spellcheck="false" placeholder="1A 2B 3C 4D ... hoặc {&quot;1&quot;:&quot;A&quot;,&quot;2&quot;:&quot;B&quot;}"></textarea>
+        <div class="btn-row mt-8">
+          <button id="btnApplyKey" class="btn-primary" type="button">Áp key</button>
+          <button id="btnClearAnswers" type="button">Bỏ chọn tất cả</button>
+        </div>
+        <div id="keyFeedback" class="block mt-8"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Điền &amp; nộp bài</h2>
+        </div>
+        <button id="btnFill" class="btn-go btn-block" type="button" disabled>Điền đáp án vào bài</button>
+        <p id="fillHint" class="hint"></p>
+        <div class="btn-row mt-10">
+          <button id="btnSubmit" class="btn-danger" type="button" disabled>Nộp bài</button>
+        </div>
+        <p id="submitHint" class="hint"></p>
+        <button id="btnCleanup" class="btn-block mt-10" type="button" disabled>Dọn ghi hình local</button>
+        <p id="cleanupHint" class="hint"></p>
+        <div id="actionResult" class="action-result" role="status" aria-live="polite" hidden></div>
+      </section>
+    </div>
+
+    <section class="card questions-card">
+      <div class="card-head">
+        <h2>Đề bài</h2>
+        <div class="btn-row row-tight">
+          <span id="selectedCountPill" class="pill">Đã chọn 0</span>
+          <span id="questionCountPill" class="pill">0 câu</span>
+        </div>
+      </div>
+      <div id="emptyQuestions" class="empty-questions">Chưa có đề. Hãy vào trang làm bài (doing) để tải đề.</div>
+      <div id="questionsList" class="questions-list"></div>
+    </section>
+  </main>
+
+  <script src="adapters/exam-school.js"></script>
+  <script src="exam.js"></script>
+</body>
+</html>

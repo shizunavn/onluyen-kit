@@ -24,6 +24,7 @@
       --radius: 12px;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     html { margin: 0; padding: 0; }
     body {
       display: flex;
@@ -267,6 +268,15 @@
 
     <!-- ============ TAB 1: LÀM BÀI ============ -->
     <div id="tabBot" class="tab-pane active">
+      <section id="thiExamSection" class="card" hidden>
+        <div class="card-head">
+          <h2>Thi exam-school</h2>
+          <span id="thiExamPill" class="pill">thi.onluyen.vn</span>
+        </div>
+        <button id="btnOpenThiExam" class="btn-primary btn-block" type="button">Mở form thi exam-school</button>
+        <p id="thiExamStatus" class="hint">Kiểm tra tab thi...</p>
+      </section>
+
       <section class="card">
         <div class="card-head">
           <h2>Trạng thái đề</h2>

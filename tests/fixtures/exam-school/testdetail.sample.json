@@ -1,0 +1,68 @@
+{
+  "testId": "sample-test-001",
+  "title": "Đề kiểm tra thử nghiệm",
+  "listSectionName": {
+    "1": "Phần I. Trắc nghiệm",
+    "2": "Phần II. Đọc hiểu"
+  },
+  "data": [
+    {
+      "typeData": 0,
+      "indexSection": 1,
+      "dataStandard": {
+        "stepId": "s1q1",
+        "stepIndex": 0,
+        "numberQuestion": 1,
+        "typeAnswer": 0,
+        "content": "<p>Tính $1 + 1$.</p>",
+        "options": [
+          { "idOption": "opt-s1q1-a", "content": "1" },
+          { "idOption": "opt-s1q1-b", "content": "2" },
+          { "idOption": "opt-s1q1-c", "content": "3" },
+          { "idOption": "opt-s1q1-d", "content": "4" }
+        ],
+        "userOptionId": [],
+        "statusStep": 1,
+        "sectionId": 1
+      }
+    },
+    {
+      "typeData": 1,
+      "indexSection": 2,
+      "dataMaterial": {
+        "content": "<p>Đọc đoạn văn sau rồi trả lời câu hỏi.</p>",
+        "data": [
+          {
+            "stepId": "s2q1",
+            "stepIndex": 1,
+            "numberQuestion": 2,
+            "typeAnswer": 0,
+            "content": "<p>Nội dung chính của đoạn văn là gì?</p>",
+            "options": [
+              { "idOption": "opt-s2q1-a", "content": "Phương án A" },
+              { "idOption": "opt-s2q1-b", "content": "Phương án B" },
+              { "idOption": "opt-s2q1-c", "content": "Phương án C" }
+            ],
+            "userOptionId": ["opt-s2q1-b"],
+            "statusStep": 5,
+            "sectionId": 2
+          },
+          {
+            "stepId": "s2q2",
+            "stepIndex": 2,
+            "numberQuestion": 3,
+            "typeAnswer": 3,
+            "content": "<p>Điền từ còn thiếu vào chỗ trống.</p>",
+            "options": [
+              { "idOption": "opt-s2q2-a", "content": "Đáp án gợi ý" }
+            ],
+            "userOptionId": [],
+            "userOptionText": ["--"],
+            "statusStep": 1,
+            "sectionId": 2
+          }
+        ]
+      }
+    }
+  ]
+}

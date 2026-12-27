@@ -210,6 +210,71 @@ async function currentOnluyenTab() {
   return candidates[0];
 }
 
+function isThiExamUrl(url) {
+  return /^https:\/\/thi\.onluyen\.vn\/exam-school\//.test(url || '');
+}
+
+function sendTabMessageWithTimeout(tabId, payload, timeoutMs) {
+  let timer;
+  try {
+    const pending = chrome.tabs.sendMessage(tabId, payload);
+    const request = pending && typeof pending.then === 'function' ? pending : Promise.resolve(pending);
+    return Promise.race([
+      request.catch(error => {
+        const message = String(error?.message || error || '');
+        if (/Receiving end does not exist|Could not establish connection/i.test(message)) {
+          throw new Error('Chưa kết nối được trang thi — hãy tải lại tab thi (F5).');
+        }
+        throw new Error(message || 'Không gửi được yêu cầu tới trang thi.');
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Trang thi không phản hồi — hãy tải lại tab thi (F5).')), timeoutMs);
+      })
+    ]).finally(() => clearTimeout(timer));
+  } catch (error) {
+    clearTimeout(timer);
+    return Promise.reject(error);
+  }
+}
+
+let thiExamPingBusy = false;
+
+async function updateThiExamSection() {
+  const section = $('thiExamSection');
+  const status = $('thiExamStatus');
+  if (!section || !status) return;
+  let tab = null;
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (activeTab?.id && isThiExamUrl(activeTab.url)) tab = activeTab;
+  } catch (_error) {
+    tab = null;
+  }
+  if (!tab) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  if (thiExamPingBusy) return;
+  thiExamPingBusy = true;
+  try {
+    const res = await sendTabMessageWithTimeout(tab.id, { action: 'EXAM_SCHOOL_PING' }, 1500);
+    if (!res?.ok) throw new Error(res?.error || 'Trang thi chưa sẵn sàng.');
+    const route = res.route || {};
+    const parts = [];
+    if (route.kind && route.kind !== 'unknown') parts.push(`route ${route.kind}`);
+    if (route.testId) parts.push(`testId ${route.testId}`);
+    const monitor = res.debugMonitor === true
+      ? ''
+      : ' ⚠️ Chưa bật debug_monitor — tải lại trang (F5) trước khi bấm Bắt đầu.';
+    status.textContent = `Đã kết nối form thi${parts.length ? ` · ${parts.join(' · ')}` : ''}.${monitor}`;
+  } catch (error) {
+    status.textContent = error?.message || 'Chưa kết nối được trang thi — hãy tải lại tab thi (F5).';
+  } finally {
+    thiExamPingBusy = false;
+  }
+}
+
 function runtimeSendMessage(message) {
   try {
     const pending = chrome.runtime.sendMessage(message);
@@ -902,6 +967,22 @@ $('copyFeedback').addEventListener('click', async () => {
 });
 
 // ============================================================
+// FORM THI EXAM-SCHOOL
+// ============================================================
+$('btnOpenThiExam').addEventListener('click', () => {
+  try {
+    const pending = chrome.tabs.create({ url: chrome.runtime.getURL('exam.html') });
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(error => showMessage(error?.message || 'Không mở được form thi.', 'error'));
+    }
+  } catch (error) {
+    showMessage(error?.message || 'Không mở được form thi.', 'error');
+  }
+});
+
+chrome.tabs.onActivated?.addListener(() => { updateThiExamSection(); });
+
+// ============================================================
 // KHỞI ĐỘNG
 // ============================================================
 (async () => {
@@ -910,10 +991,12 @@ $('copyFeedback').addEventListener('click', async () => {
 
   // Kiểm tra trạng thái kết nối
   await updateBotStatus();
+  updateThiExamSection();
   let pingTick = 0;
   setInterval(() => {
     pingTick++;
     if (state.status?.botRunning && pingTick % 3 !== 0) return;
     updateBotStatus();
+    updateThiExamSection();
   }, 1000);
 })();

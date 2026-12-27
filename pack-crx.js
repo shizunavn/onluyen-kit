@@ -18,6 +18,10 @@ const STATIC_FILES = [
   'content.js',
   'inject.js',
   'math-content.js',
+  'thi-guard.js',
+  'content-exam.js',
+  'exam.html',
+  'exam.js',
 ];
 const GLOB_DIRS = ['core', 'adapters'];
 
