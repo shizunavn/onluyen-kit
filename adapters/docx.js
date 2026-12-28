@@ -21,9 +21,22 @@
   const stepSchool = typeof require === 'function'
     ? require('./step-school')
     : root.OnluyenKit?.adapters?.stepSchool;
+  const mathplay = typeof require === 'function'
+    ? require('./mathplay')
+    : root.OnluyenKit?.adapters?.mathplay;
 
   const DOCX_QUESTION_SELECTOR = '.sections > .question[id], .sections > .scroll-rest > .question[id]';
-  const DOCX_COMPONENT_SELECTOR = 'app-docx-question-multiple-choice, app-docx-question-true-false-test, app-docx-question-free-text';
+  const DOCX_SHORT_COMPONENT_SELECTOR = 'app-docx-question-short-answer';
+  const DOCX_COMPONENT_SELECTOR = `app-docx-question-multiple-choice, app-docx-question-true-false-test, app-docx-question-free-text, ${DOCX_SHORT_COMPONENT_SELECTOR}`;
+
+  function shortAnswerInputs(rootEl) {
+    return [...rootEl.querySelectorAll(`${DOCX_SHORT_COMPONENT_SELECTOR} .answer-row input[type="text"]`)];
+  }
+
+  function readShortAnswer(rootEl) {
+    const inputs = shortAnswerInputs(rootEl);
+    return inputs.length === 1 ? domUtils.normalizeShortAnswer(inputs[0].value) : '';
+  }
 
   function allDocxQuestionNodes() {
     return [...document.querySelectorAll(DOCX_QUESTION_SELECTOR)];
@@ -54,9 +67,11 @@
       }
       const materialPrompt = materials.map(extract.text).filter(Boolean).join('\n');
       const freeText = !!rootEl.querySelector('app-docx-question-free-text');
-      const tf = !freeText && !!rootEl.querySelector('app-docx-question-true-false-test');
-      const answerType = freeText ? 'ESSAY' : tf ? 'TF' : 'MCQ';
-      const choices = freeText ? [] : [...rootEl.querySelectorAll('.options > .option')].map((option, index) => ({
+      const shortAnswer = !!rootEl.querySelector(DOCX_SHORT_COMPONENT_SELECTOR);
+      const textEntry = freeText || shortAnswer;
+      const tf = !textEntry && !!rootEl.querySelector('app-docx-question-true-false-test');
+      const answerType = freeText ? 'ESSAY' : shortAnswer ? 'SHORT' : tf ? 'TF' : 'MCQ';
+      const choices = textEntry ? [] : [...rootEl.querySelectorAll('.options > .option')].map((option, index) => ({
         label: tf
           ? domUtils.normalizeSubQuestionKey(option.querySelector('.item-option')?.innerText, index)
           : domUtils.cleanText(option.querySelector('.item-answer')?.innerText),
@@ -71,7 +86,7 @@
         return !!number && item.number === number;
       });
       const apiExpectedCount = Number(apiMatch?.expectedChoiceCount) || 0;
-      const expectedChoiceCount = freeText
+      const expectedChoiceCount = textEntry
         ? 0
         : (apiExpectedCount > 0 ? apiExpectedCount : (choices.length >= 2 ? choices.length : 4));
       const prompt = materialPrompt
@@ -81,13 +96,19 @@
         prompt,
         ...choices.map(c => `${c.label}${tf ? ')' : '.'} ${c.text}`)
       ].join('\n'));
+      let readError;
+      if (!matcher.toPromptContent(extract.metadata(promptElement)).ok) {
+        readError = 'Nội dung câu DOCX chưa render.';
+      } else if (shortAnswer && shortAnswerInputs(rootEl).length !== 1) {
+        readError = 'Câu trả lời ngắn DOCX cần đúng một ô nhập đáp án.';
+      }
       return {
         number,
         sourceId: rootEl.id,
         answerType,
         ...(apiMatch?.maxScore !== undefined ? { maxScore: apiMatch.maxScore } : {}),
         origin: 'dom',
-        ...(!matcher.toPromptContent(extract.metadata(promptElement)).ok ? { readError: 'Nội dung câu DOCX chưa render.' } : {}),
+        ...(readError ? { readError } : {}),
         prompt,
         text,
         choices,
@@ -331,6 +352,15 @@
       }
       return [{ kind: 'ESSAY', target: editor.iframe || editor.textarea, editor, value: String(entry.answer ?? '').trim() }];
     }
+    if (entry.type === 'SHORT') {
+      const inputs = shortAnswerInputs(rootEl);
+      const target = inputs[0];
+      if (inputs.length !== 1 || !domUtils.isVisible(target) || target.disabled || target.readOnly) {
+        throw new Error(`Câu ${question.number}: ô trả lời ngắn DOCX chưa sẵn sàng.`);
+      }
+      const value = String(entry.answer ?? '').trim();
+      return [{ kind: 'SHORT', target, value, expected: domUtils.normalizeShortAnswer(value) }];
+    }
     if (entry.type !== 'TF') throw new Error(`Câu ${question.number}: dạng DOCX chưa hỗ trợ ${entry.type}.`);
     const rows = [...rootEl.querySelectorAll('app-docx-question-true-false-test .options > .option')];
     return Object.entries(entry.answer).map(([key, value]) => {
@@ -433,6 +463,12 @@
               && stepSchool.questionRecordedState(question.number) === true) return 'ANSWERED';
           if (text) return 'PARTIALLY_FILLED';
         }
+        if (entry && !entry.blank && question.answerType === 'SHORT') {
+          const text = readShortAnswer(rootEl);
+          if (text && text === domUtils.normalizeShortAnswer(entry.answer)
+              && stepSchool.questionRecordedState(question.number) === true) return 'ANSWERED';
+          if (text) return 'PARTIALLY_FILLED';
+        }
         const hasActive = [...rootEl.querySelectorAll('.option')].some(el => el.classList.contains('active'))
           || !!rootEl.querySelector('app-docx-question-multiple-choice .active, app-docx-question-true-false-test .active');
         if (hasActive) return 'FAILED';
@@ -448,7 +484,9 @@
       if (entry.blank) {
         const hasActive = [...rootEl.querySelectorAll('.option')].some(el => el.classList.contains('active'))
           || !!rootEl.querySelector('app-docx-question-multiple-choice .active, app-docx-question-true-false-test .active')
-          || !!readFreeTextValue(rootEl);
+          || !!readFreeTextValue(rootEl)
+          || shortAnswerInputs(rootEl).some(input => !!domUtils.normalizeShortAnswer(input.value))
+          || (question.answerType === 'SHORT' && stepSchool.questionRecordedState(question.number) === true);
         if (hasActive) {
           throw Object.assign(new Error(`Câu ${question.number}: câu DOCX đã có đáp án lưu trên trang nhưng không xác minh được cách xóa; không thể bỏ trống câu này.`), { code: 'BLANK_NOT_EMPTY', phase: 'fill' });
         }
@@ -461,6 +499,14 @@
       for (const control of controls) {
         if (!qCtx.isActive()) return { stopped: true, rootEl, controls };
         qCtx.assertLiveQuestion(question.number);
+        if (control.kind === 'SHORT') {
+          if (readShortAnswer(rootEl) !== control.expected || stepSchool.questionRecordedState(question.number) !== true) {
+            control.target.scrollIntoView({ block: 'center' });
+            control.target.focus();
+            mathplay.setShortAnswerValue(control.target, control.value);
+          }
+          continue;
+        }
         if (control.kind === 'ESSAY') {
           const expectedText = normalizeFreeText(control.value);
           const alreadyRecorded = readFreeTextValue(rootEl) === expectedText
@@ -500,9 +546,11 @@
         }
       }
       const saved = await domUtils.waitForCondition(
-        () => controls.every(control => control.kind === 'ESSAY'
-          ? readFreeTextValue(rootEl) === normalizeFreeText(control.value)
-          : selected(control))
+        () => controls.every(control => {
+          if (control.kind === 'SHORT') return readShortAnswer(rootEl) === control.expected;
+          if (control.kind === 'ESSAY') return readFreeTextValue(rootEl) === normalizeFreeText(control.value);
+          return selected(control);
+        })
           && stepSchool.questionRecordedState(question.number) === true,
         4000,
         80,

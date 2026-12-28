@@ -25,6 +25,20 @@ async function mount(browser, mode = {}) {
     window.__answerClicks = 0; window.__submitClicks = 0; window.__navClicks = 0;
     document.querySelector('#submit').onclick = () => __submitClicks++;
     document.querySelectorAll('.answer-sheet .option').forEach(el => el.onclick = () => __navClicks++);
+    if (mode.shortAnswer) {
+      const root = [...document.querySelectorAll('.sections > .question[id]')].at(-1);
+      const component = root.querySelector('app-docx-question-multiple-choice, app-docx-question-true-false-test');
+      const short = document.createElement('app-docx-question-short-answer');
+      short.innerHTML = '<div class="content-question">Tính 1 + 2.</div><div class="answer-box"><div class="answer-row"><input type="text"></div></div>';
+      component.replaceWith(short);
+      const input = short.querySelector('input');
+      let edited = false;
+      input.addEventListener('input', () => { edited = true; });
+      input.addEventListener('blur', () => {
+        if (!edited || !input.value.trim()) return;
+        document.querySelector('.answer-sheet .option:last-child').classList.add('done');
+      });
+    }
     window.__ONLUYEN_CACHED_QUESTIONS__ = [...document.querySelectorAll('.sections > .question[id]')].map((root, i) => ({
       dataStandard: { stepId: root.id, stepIndex: i, options: Array(4).fill('6ac000000000000000000000') }
     }));
@@ -54,12 +68,16 @@ async function mount(browser, mode = {}) {
 }
 
 function answersFor(prepared) {
-  return prepared.questions.map(q => q.answerType === 'TF' ? {
-    cau: q.number, id: q.sourceId, loai: 'TF', snapshot_id: prepared.snapshot.id,
-    dap_an: { a: 'Đúng', b: 'Sai', c: 'Đúng', d: 'Sai' },
-    noi_dung_cac_y: Object.fromEntries(q.choices.map(c => [c.label, c.text]))
-  } : { cau: q.number, id: q.sourceId, loai: 'MCQ', snapshot_id: prepared.snapshot.id,
-    dap_an: 'A', noi_dung_dap_an: q.choices[0].text });
+  return prepared.questions.map(q => {
+    const identity = { cau: q.number, id: q.sourceId, loai: q.answerType, snapshot_id: prepared.snapshot.id };
+    if (q.answerType === 'SHORT') return { ...identity, dap_an: '3' };
+    if (q.answerType === 'TF') return {
+      ...identity,
+      dap_an: { a: 'Đúng', b: 'Sai', c: 'Đúng', d: 'Sai' },
+      noi_dung_cac_y: Object.fromEntries(q.choices.map(c => [c.label, c.text]))
+    };
+    return { ...identity, dap_an: 'A', noi_dung_dap_an: q.choices[0].text };
+  });
 }
 
 async function mountPopup(browser, contentPage) {
@@ -294,6 +312,24 @@ async function mountPopup(browser, contentPage) {
     assert.match(absent.error, /16\/17 câu DOCX; API: 17 câu trong 19 mục/);
     assert.equal(await absentApiQuestion.page.evaluate(() => __answerClicks), 0);
     await absentApiQuestion.page.close();
+
+    const short = await mount(browser, { shortAnswer: true });
+    const shortQuestion = short.prepared.questions.at(-1);
+    assert.equal(shortQuestion.answerType, 'SHORT');
+    assert.deepEqual(shortQuestion.choices, []);
+    assert.equal(shortQuestion.expectedChoiceCount, 0);
+    const startedShort = await send(short.page, { action: 'OL_START_BOT', json: answersFor(short.prepared) });
+    assert.equal(startedShort.ok, true, startedShort.error);
+    await short.page.waitForFunction(() => !window.__BOT_RUNNING__
+      && __CLI_RUNTIME_MESSAGES__.some(message => message.action === 'BOT_DONE' || message.action === 'BOT_ERROR'));
+    const shortState = await short.page.evaluate(() => ({
+      value: document.querySelector('app-docx-question-short-answer input').value,
+      saved: document.querySelector('.answer-sheet .option:last-child').classList.contains('done'),
+      status: __CLI_RUNTIME_MESSAGES__.find(message => message.action === 'BOT_DONE')?.statuses.find(status => status.number === 16)?.status,
+      submits: __submitClicks
+    }));
+    assert.deepEqual(shortState, { value: '3', saved: true, status: 'ANSWERED', submits: 0 });
+    await short.page.close();
 
     // 2026 DOCX layout: .sections > .scroll-rest > .question[id] + app-docx-question-free-text (TinyMCE bridge & iframe fallback)
     const docx2026Page = await browser.newPage();
