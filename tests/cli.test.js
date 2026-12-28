@@ -1286,6 +1286,38 @@ assert.equal(conflictBank.unresolved[0].code, 'MULTIPLE_MATCHES');
       ['--links', 'custom-links.txt', '--all-accounts', '--answers', 'ans.json', '--submit', '--no-prescan', '--headless', '--concurrency', '4']
     );
 
+    assert.equal(cliMenu.isThiExamUrl('https://thi.onluyen.vn/exam-school/abc123'), true);
+    assert.equal(cliMenu.isThiExamUrl('https://thi.onluyen.vn/exam-school/doing/abc123'), true);
+    assert.equal(cliMenu.isThiExamUrl('https://thi.onluyen.vn/exam-school/exam/exam123'), true);
+    assert.equal(cliMenu.isThiExamUrl('https://app.onluyen.vn/school/test/abc123'), false);
+    assert.equal(cliMenu.isThiExamUrl('https://thi.onluyen.vn/exam-school/doing'), false);
+    assert.equal(cliMenu.isThiExamUrl('https://thi.onluyen.vn/exam-school/history'), false);
+    assert.equal(cliMenu.isThiExamUrl('http://thi.onluyen.vn/exam-school/abc123'), false);
+    assert.deepEqual(
+      cliMenu.buildThiExamArgs({ url: 'https://thi.onluyen.vn/exam-school/abc123', account: 'sample', dryRun: true }),
+      ['https://thi.onluyen.vn/exam-school/abc123', '--account', 'sample', '--dry-run']
+    );
+    assert.deepEqual(
+      cliMenu.buildThiExamArgs({
+        url: 'https://thi.onluyen.vn/exam-school/exam/exam123',
+        account: 'phongnn238',
+        answersFile: 'answers.txt',
+        start: true,
+        autoFill: true,
+        submit: true,
+        waitGate: true
+      }),
+      [
+        'https://thi.onluyen.vn/exam-school/exam/exam123',
+        '--account', 'phongnn238',
+        '--start', '--yes',
+        '--answers-file', 'answers.txt',
+        '--auto-fill',
+        '--submit', '--yes',
+        '--wait-gate'
+      ]
+    );
+
     const tmpMenuCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onluyen-menu-cfg-'));
     try {
       const menuCfgFile = path.join(tmpMenuCfgDir, 'config.json');

@@ -4,8 +4,11 @@
  * Chạy sau thi-guard.js và adapters/exam-school.js.
  * Chỉ đọc trạng thái trang thi + click DOM thật (radio / nút Nộp bài / nút xác nhận modal)
  * khi có message EXAM_SCHOOL_*. Đọc thêm API read-only (test/info, config urlDoing) để có
- * snapshot khi IndexedDB/DOM chưa sẵn sàng; nộp bài ưu tiên click DOM, chỉ fallback PUT
- * receive/answer khi không thao tác được nút/modal và đã đủ cổng thời gian.
+ * snapshot khi IndexedDB/DOM chưa sẵn sàng.
+ * FILL_ANSWERS: điền theo pass (thử lại câu lỗi) rồi đọc lại DOM để xác minh radio đã checked.
+ * SUBMIT: dùng chung ES.runSubmitFlow — bấm nút Nộp (modal xác nhận nếu có), poll test/info
+ * tới khi status=2, bấm lại mỗi 7s trong tối đa 60s; chỉ fallback PUT receive/answer khi nút
+ * Nộp chưa từng bấm được và đã đủ cổng thời gian.
  * EXAM_SCHOOL_START (chỉ khi message.confirm===true, route intro, guard test/info ok) mới gọi
  * GET /school-online/exam/test/start/<testId>; không tự nộp, không tự reload, không sửa DOM trang,
  * không log/in token hay email.
@@ -30,6 +33,9 @@
   const CONFIRM_TEXT_RE = /^(xác nhận|đồng ý|nộp bài|có|ok)$/;
   const DEBUG_KEY = 'debug_monitor';
   const ACTIVE_SESSION_KEY = 'edrec_active_session';
+  const FILL_RETRY_PASSES = 3;
+  const FILL_RETRY_PAUSE_MS = 1500;
+  const FILL_READY_WAIT_MS = 8000;
 
   const state = {
     route: null,
@@ -338,19 +344,7 @@
   // ---------------------------------------------------------------------------
   // testInfo (GET read-only, có throttle 2s) + timing
   // ---------------------------------------------------------------------------
-  function unwrapTestInfo(json) {
-    let payload = json;
-    if (typeof payload === 'string') {
-      try { payload = JSON.parse(payload); } catch (_err) { return null; }
-    }
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)) {
-      const inner = payload.data.data;
-      payload = inner && typeof inner === 'object' && !Array.isArray(inner) ? inner : payload.data;
-    }
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    return payload;
-  }
+  const unwrapTestInfo = payload => ES.unwrapTestInfo(payload);
 
   async function fetchTestInfo(testId, opts) {
     const options = opts && typeof opts === 'object' ? opts : {};
@@ -1248,6 +1242,95 @@
     return { radio: null, index: null };
   }
 
+  async function waitForDomRadios(timeoutMs) {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    for (;;) {
+      const doc = getDoc();
+      if (doc && queryAll('[id^="step-"] input[type="radio"]', doc).length > 0) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(200);
+    }
+  }
+
+  // Một lần thao tác trên radio DOM; trả record cùng shape với results cũ.
+  function fillItemOnce(doc, item) {
+    const base = {
+      stepId: item.hasStep ? item.stepId : null,
+      number: item.number,
+      index: item.index,
+      idOption: item.idOption,
+      letter: item.letter
+    };
+    if (!item.hasStep) {
+      return { ...base, status: 'not_found', message: 'Thiếu stepId' };
+    }
+    const block = doc ? findStepBlock(doc, item.stepId) : null;
+    if (!block) return { ...base, status: 'not_found' };
+    const radios = getRadios(block);
+    if (radios.length === 0) {
+      return { ...base, status: 'no_option', message: 'Câu hỏi không có radio' };
+    }
+    const picked = pickRadio(radios, item);
+    if (!picked.radio) {
+      return { ...base, status: 'no_option', message: 'Không xác định được lựa chọn' };
+    }
+    const radio = picked.radio;
+    const resolvedLetter = item.letter
+      || (picked.index >= 0 && picked.index < 26 ? String.fromCharCode(65 + picked.index) : null);
+    let status = 'clicked';
+    let errorMessage = null;
+    if (radio.checked === true) {
+      status = 'already';
+    } else {
+      try {
+        if (typeof radio.click === 'function') radio.click();
+      } catch (clickErr) {
+        errorMessage = clickErr && clickErr.message ? clickErr.message : String(clickErr);
+      }
+      if (radio.checked !== true) {
+        const label = radio.closest ? radio.closest('label') : null;
+        if (label && typeof label.click === 'function') {
+          try { label.click(); } catch (_err) { /* ignore */ }
+        }
+      }
+      if (radio.checked !== true) {
+        try {
+          radio.checked = true;
+          if (typeof Event === 'function' && typeof radio.dispatchEvent === 'function') {
+            radio.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        } catch (fallbackErr) {
+          const msg = fallbackErr && fallbackErr.message ? fallbackErr.message : String(fallbackErr);
+          errorMessage = errorMessage ? errorMessage + '; ' + msg : msg;
+        }
+      }
+      status = radio.checked === true ? 'clicked' : 'error';
+    }
+    const record = {
+      ...base,
+      index: picked.index,
+      idOption: item.idOption !== null ? item.idOption : null,
+      letter: resolvedLetter,
+      status
+    };
+    if (status === 'error') record.message = errorMessage || 'Không chọn được radio';
+    return record;
+  }
+
+  // Đọc lại DOM sau khi điền để chắc chắn lựa chọn thực sự được giữ (Angular re-render có thể ghi đè).
+  function verifyItemChecked(doc, item) {
+    if (!doc || !item || !item.hasStep) return { ok: false, reason: 'step_not_found' };
+    const block = findStepBlock(doc, item.stepId);
+    if (!block) return { ok: false, reason: 'step_not_found' };
+    const radios = getRadios(block);
+    if (radios.length === 0) return { ok: false, reason: 'no_option' };
+    const picked = pickRadio(radios, item);
+    if (!picked.radio) return { ok: false, reason: 'radio_not_found' };
+    return picked.radio.checked === true
+      ? { ok: true, reason: null }
+      : { ok: false, reason: 'not_checked' };
+  }
+
   async function handleFillAnswers(message) {
     const route = refreshRoute();
     if (route.kind !== 'doing') return fail(M.FILL_ANSWERS, 'Chưa vào trang làm bài');
@@ -1281,97 +1364,88 @@
     }
 
     const items = normalizeAnswerItems(message, snapshot);
-    const doc = getDoc();
-    const results = [];
+    const records = items.map(item => ({
+      stepId: item.hasStep ? item.stepId : null,
+      number: item.number,
+      index: item.index,
+      idOption: item.idOption,
+      letter: item.letter,
+      status: 'pending',
+      attempts: 0,
+      message: null
+    }));
 
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      try {
-        if (!item.hasStep) {
-          results.push({
-            stepId: null, number: item.number, index: item.index,
-            idOption: item.idOption, letter: item.letter,
-            status: 'not_found', message: 'Thiếu stepId'
-          });
-        } else {
-          const block = doc ? findStepBlock(doc, item.stepId) : null;
-          if (!block) {
-            results.push({
-              stepId: item.stepId, number: item.number, index: item.index,
-              idOption: item.idOption, letter: item.letter, status: 'not_found'
-            });
-          } else {
-            const radios = getRadios(block);
-            if (radios.length === 0) {
-              results.push({
-                stepId: item.stepId, number: item.number, index: item.index,
-                idOption: item.idOption, letter: item.letter,
-                status: 'no_option', message: 'Câu hỏi không có radio'
-              });
-            } else {
-              const picked = pickRadio(radios, item);
-              if (!picked.radio) {
-                results.push({
-                  stepId: item.stepId, number: item.number, index: item.index,
-                  idOption: item.idOption, letter: item.letter,
-                  status: 'no_option', message: 'Không xác định được lựa chọn'
-                });
-              } else {
-                const radio = picked.radio;
-                const resolvedLetter = item.letter
-                  || (picked.index >= 0 && picked.index < 26 ? String.fromCharCode(65 + picked.index) : null);
-                let status = 'clicked';
-                let errorMessage = null;
-                if (radio.checked === true) {
-                  status = 'already';
-                } else {
-                  try {
-                    if (typeof radio.click === 'function') radio.click();
-                  } catch (clickErr) {
-                    errorMessage = clickErr && clickErr.message ? clickErr.message : String(clickErr);
-                  }
-                  if (radio.checked !== true) {
-                    try {
-                      radio.checked = true;
-                      if (typeof Event === 'function' && typeof radio.dispatchEvent === 'function') {
-                        radio.dispatchEvent(new Event('change', { bubbles: true }));
-                      }
-                    } catch (fallbackErr) {
-                      const msg = fallbackErr && fallbackErr.message ? fallbackErr.message : String(fallbackErr);
-                      errorMessage = errorMessage ? errorMessage + '; ' + msg : msg;
-                    }
-                  }
-                  status = radio.checked === true ? 'clicked' : 'error';
-                }
-                const record = {
-                  stepId: item.stepId,
-                  number: item.number,
-                  index: picked.index,
-                  idOption: item.idOption !== null ? item.idOption : null,
-                  letter: resolvedLetter,
-                  status
-                };
-                if (status === 'error') record.message = errorMessage || 'Không chọn được radio';
-                results.push(record);
-              }
-            }
-          }
+    await waitForDomRadios(FILL_READY_WAIT_MS);
+
+    const mergeRecord = (target, record) => {
+      target.status = record.status;
+      if (record.index !== null && record.index !== undefined) target.index = record.index;
+      if (record.idOption !== null && record.idOption !== undefined) target.idOption = record.idOption;
+      if (record.letter) target.letter = record.letter;
+      target.message = record.message || null;
+    };
+
+    // Điền theo pass: câu lỗi (DOM chưa sẵn sàng / click hụt) được thử lại tối đa FILL_RETRY_PASSES.
+    let pending = items.map((_item, idx) => idx);
+    for (let pass = 0; pass < FILL_RETRY_PASSES && pending.length > 0; pass++) {
+      if (pass > 0) await sleep(FILL_RETRY_PAUSE_MS);
+      const nextPending = [];
+      for (let p = 0; p < pending.length; p++) {
+        const idx = pending[p];
+        const item = items[idx];
+        const target = records[idx];
+        target.attempts += 1;
+        let record;
+        try {
+          record = fillItemOnce(getDoc(), item);
+        } catch (err) {
+          record = {
+            stepId: item.hasStep ? item.stepId : null,
+            number: item.number,
+            index: item.index,
+            idOption: item.idOption,
+            letter: item.letter,
+            status: 'error',
+            message: err && err.message ? err.message : String(err)
+          };
         }
-      } catch (err) {
-        results.push({
-          stepId: item.stepId || null,
-          number: item.number,
-          index: item.index,
-          idOption: item.idOption,
-          letter: item.letter,
-          status: 'error',
-          message: err && err.message ? err.message : String(err)
-        });
+        mergeRecord(target, record);
+        if (target.status !== 'clicked' && target.status !== 'already') nextPending.push(idx);
+        if (p < pending.length - 1) await sleep(120);
       }
-      if (i < items.length - 1) await sleep(120);
+      pending = nextPending;
+    }
+    if (items.length > 0) await sleep(500);
+
+    // Xác minh lại từng câu đã thao tác: radio đúng có thực sự đang checked trên DOM.
+    let verified = 0;
+    for (let idx = 0; idx < items.length; idx++) {
+      const target = records[idx];
+      if (target.status !== 'clicked' && target.status !== 'already') continue;
+      let check = null;
+      try { check = verifyItemChecked(getDoc(), items[idx]); } catch (_err) { check = null; }
+      if (check && check.ok === false && check.reason !== 'step_not_found') {
+        target.status = 'verify_failed';
+        target.message = `Không xác nhận được lựa chọn trên DOM (${check.reason})`;
+        continue;
+      }
+      if (check === null || check.ok === true) verified += 1;
     }
 
-    if (items.length > 0) await sleep(500);
+    const results = records.map(record => {
+      const out = {
+        stepId: record.stepId,
+        number: record.number,
+        index: record.index,
+        idOption: record.idOption,
+        letter: record.letter,
+        status: record.status === 'pending' ? 'error' : record.status,
+        attempts: record.attempts
+      };
+      if (record.message) out.message = record.message;
+      return out;
+    });
+
     const checkedCount = countChecked();
     const snapQuestionCount = state.cachedSnapshot && state.cachedSnapshot.snapshot
       && Array.isArray(state.cachedSnapshot.snapshot.questions)
@@ -1383,6 +1457,8 @@
       action: M.FILL_ANSWERS,
       testId,
       results,
+      verified,
+      attempted: items.length,
       checkedCount,
       total,
       timing
@@ -1490,8 +1566,61 @@
     return { ok: false, error: `API nộp bài trả về HTTP ${res.status}${statusText}` };
   }
 
+  async function clickSubmitWithTimeout(timeoutMs) {
+    const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+    let lastReason = null;
+    for (;;) {
+      const btn = findSubmitButton();
+      if (btn) {
+        const text = normText(btn.textContent) || 'Nộp bài';
+        try {
+          btn.click();
+          return { ok: true, text };
+        } catch (err) {
+          lastReason = err && err.message ? err.message : String(err);
+        }
+      } else {
+        lastReason = 'submit_button_not_found';
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(200);
+    }
+    return {
+      ok: false,
+      error: `Không tìm thấy nút "Nộp bài" khả dụng${lastReason ? ` (${lastReason})` : ''}`
+    };
+  }
+
+  async function clickConfirmWithTimeout(timeoutMs) {
+    const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+    let lastReason = null;
+    for (;;) {
+      const btn = findConfirmButton(findSubmitButton());
+      if (btn) {
+        const text = normText(btn.textContent) || 'Xác nhận';
+        try {
+          btn.click();
+          return { ok: true, text };
+        } catch (err) {
+          lastReason = err && err.message ? err.message : String(err);
+        }
+      } else {
+        lastReason = 'confirm_button_not_found';
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(150);
+    }
+    return {
+      ok: false,
+      error: `Không tìm thấy nút xác nhận nộp bài${lastReason ? ` (${lastReason})` : ''}`
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // Handler: SUBMIT
+  // Nguồn xác nhận duy nhất là test/info status=2 (qua ES.runSubmitFlow).
+  // Bấm nút Nộp → nếu có modal thì bấm xác nhận → poll test/info; thử bấm lại mỗi retryMs
+  // tới totalWaitMs. Không đòi modal xác nhận; DOM/route/IDB chỉ là gợi ý chẩn đoán.
   // ---------------------------------------------------------------------------
   async function handleSubmit(message) {
     const route = refreshRoute();
@@ -1524,6 +1653,7 @@
           ok: true,
           action: M.SUBMIT,
           via: 'api',
+          serverConfirmed: false,
           clicked: false,
           confirmed: false,
           message: `Đã nộp bài qua API (${reason})`,
@@ -1535,100 +1665,106 @@
         };
       };
 
-      const submitBtn = findSubmitButton();
-      if (!submitBtn) {
-        return apiFallback('không tìm thấy nút Nộp bài trên trang');
-      }
-      const preClickBaseline = capturePageBaseline();
-      const preClickUserId = readUserIdSafe();
-      try {
-        submitBtn.click();
-      } catch (clickErr) {
-        const msg = clickErr && clickErr.message ? clickErr.message : String(clickErr);
-        return apiFallback('không bấm được nút Nộp bài: ' + msg);
+      if (typeof ES.runSubmitFlow !== 'function') {
+        return apiFallback('adapter thiếu runSubmitFlow');
       }
 
-      // Chờ modal xác nhận xuất hiện (tối đa ~2500ms); song song kiểm tín hiệu nộp trực tiếp
-      // (nếu nút nộp không mở modal mà nộp luôn thì không được gọi API lần nữa).
-      let confirmBtn = null;
-      let directSignal = { found: false, text: '' };
-      const confirmDeadline = Date.now() + 2500;
-      for (;;) {
-        confirmBtn = findConfirmButton(submitBtn);
-        if (confirmBtn) break;
-        try { directSignal = detectResultSignals(preClickBaseline, null); } catch (_err) { directSignal = { found: false, text: '' }; }
-        if (directSignal.found) break;
-        if (refreshRoute().kind !== 'doing') break;
-        if (Date.now() >= confirmDeadline) break;
-        await sleep(100);
-      }
-      if (!confirmBtn) {
-        const doneDirect = preClickUserId !== null ? await readDoneMarker(testId, preClickUserId) : false;
-        const leftDoing = refreshRoute().kind !== 'doing';
-        if (doneDirect || leftDoing || directSignal.found) {
-          return {
-            ok: true,
-            action: M.SUBMIT,
-            clicked: true,
-            confirmed: false,
-            message: 'Đã bấm nút Nộp bài và trang có tín hiệu nộp trực tiếp',
-            doneMarker: doneDirect,
-            resultText: directSignal.found ? String(directSignal.text || '') : '',
-            timing
-          };
-        }
-        return apiFallback('không thấy nút xác nhận nộp', { stage: 'no_confirm' });
-      }
-
-      const confirmModal = closestModalContainer(confirmBtn);
       const baseline = capturePageBaseline();
-      try {
-        confirmBtn.click();
-      } catch (confirmErr) {
-        const msg = confirmErr && confirmErr.message ? confirmErr.message : String(confirmErr);
-        return apiFallback('không bấm được nút xác nhận nộp: ' + msg, { stage: 'confirm_click_failed' });
-      }
-
-      // Chờ kết quả (tối đa ~6000ms): done marker IDB / text trang / modal kết thúc
       const userId = readUserIdSafe();
-      let doneMarker = false;
-      let signal = { found: false, text: '' };
-      let lastIdbCheck = 0;
-      let lastTextCheck = 0;
-      const resultDeadline = Date.now() + 6000;
-      for (;;) {
-        const now = Date.now();
-        if (!doneMarker && userId !== null && now - lastIdbCheck >= 250) {
-          lastIdbCheck = now;
-          doneMarker = await readDoneMarker(testId, userId);
+      const logs = [];
+      let doneHint = null;
+      let lastDoneCheck = 0;
+      let resultHintText = '';
+
+      const probeCompletion = async () => {
+        let routeNow = null;
+        try { routeNow = refreshRoute(); } catch (_err) { routeNow = null; }
+        if (routeNow && routeNow.kind !== 'doing') {
+          return { completed: true, signal: `route:${routeNow.kind || 'other'}` };
         }
-        if (!signal.found && now - lastTextCheck >= 200) {
-          lastTextCheck = now;
-          try {
-            signal = detectResultSignals(baseline, confirmModal);
-          } catch (_err) {
-            signal = { found: false, text: '' };
+        try {
+          const signal = detectResultSignals(baseline, null);
+          if (signal && signal.found) {
+            resultHintText = String(signal.text || '');
+            return { completed: true, signal: 'dom:result-text' };
+          }
+        } catch (_err) { /* ignore */ }
+        if (!doneHint && userId !== null) {
+          const nowMs = Date.now();
+          if (nowMs - lastDoneCheck >= 1000) {
+            lastDoneCheck = nowMs;
+            try {
+              if (await readDoneMarker(testId, userId)) doneHint = 'IDB exam-state done marker';
+            } catch (_err) { /* ignore */ }
           }
         }
-        if (doneMarker || signal.found) break;
-        if (Date.now() >= resultDeadline) break;
-        await sleep(120);
+        if (doneHint) return { completed: true, signal: doneHint };
+        return { completed: false, signal: null };
+      };
+
+      const flow = await ES.runSubmitFlow({
+        testId,
+        timing,
+        fetchTestInfo: async () => {
+          const res = await fetchTestInfoStrict(testId);
+          if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'Không gọi được test/info' };
+          return { ok: true, data: res.info };
+        },
+        clickSubmit: timeoutMs => clickSubmitWithTimeout(timeoutMs),
+        clickConfirm: timeoutMs => clickConfirmWithTimeout(timeoutMs),
+        probeCompletion,
+        readRoute: () => refreshRoute(),
+        log: text => logs.push(String(text)),
+        sleep
+      });
+
+      if (flow && flow.ok === true) {
+        const latestInfo = flow.info || null;
+        let latestTiming = null;
+        if (latestInfo) {
+          try { latestTiming = computeTiming(latestInfo, refreshRoute()); } catch (_err) { latestTiming = null; }
+        }
+        return {
+          ok: true,
+          action: M.SUBMIT,
+          via: 'dom',
+          serverConfirmed: true,
+          signal: flow.signal || 'server:test/info',
+          attempts: flow.attempts || 0,
+          clicks: flow.clicks || 0,
+          confirms: flow.confirms || 0,
+          clicked: (flow.clicks || 0) > 0,
+          confirmed: true,
+          alreadySubmitted: !!flow.alreadySubmitted,
+          summary: flow.summary || null,
+          summaryText: ES.formatSubmissionSummary(flow.summary),
+          testInfo: summarizeTestInfo(latestInfo),
+          doneMarker: doneHint !== null,
+          resultText: resultHintText,
+          logs,
+          timing: latestTiming || timing
+        };
       }
 
-      const response = {
-        ok: true,
-        action: M.SUBMIT,
-        clicked: true,
-        confirmed: true,
-        message: 'Đã bấm xác nhận nộp',
-        doneMarker,
-        resultText: signal.found ? String(signal.text || '') : '',
-        timing
-      };
-      if (!doneMarker && !signal.found) {
-        response.warning = 'Chưa thấy tín hiệu hoàn tất, kiểm tra trang';
+      // Chỉ fallback API khi nút Nộp chưa từng bấm được (chưa có thao tác nào trên trang).
+      // Nếu đã bấm mà server chưa xác nhận thì không gửi PUT lần nữa (tránh nộp chồng).
+      if (!flow || !flow.clicks) {
+        return apiFallback((flow && flow.error) || 'không bấm được nút Nộp bài', { stage: 'dom_submit_failed' });
       }
-      return response;
+      const summaryText = flow.summary ? ES.formatSubmissionSummary(flow.summary) : '';
+      const messageText = `${flow.error || 'server chưa xác nhận nộp bài'}${summaryText ? `; test/info: ${summaryText}` : ''}`;
+      return fail(M.SUBMIT, messageText, {
+        timing,
+        attempts: flow.attempts || 0,
+        clicks: flow.clicks || 0,
+        confirms: flow.confirms || 0,
+        summary: flow.summary || null,
+        summaryText,
+        testInfo: flow.info ? summarizeTestInfo(flow.info) : null,
+        doneMarker: doneHint !== null,
+        resultText: resultHintText,
+        logs
+      });
     } finally {
       state.isSubmitting = false;
     }

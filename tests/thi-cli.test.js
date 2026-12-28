@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { mock } = require('node:test');
 
 const ES = require('../adapters/exam-school');
 const thiCli = require('../cli/thi-exam');
@@ -26,8 +27,9 @@ for (const name of [
 const defaults = thiCli.parseArgs([INTRO_URL]);
 assert.equal(defaults.errors.length, 0);
 assert.deepEqual(Object.keys(defaults).sort(), [
-  'answers', 'answersFile', 'autoFill', 'cdp', 'dryRun', 'errors', 'headless', 'help',
-  'out', 'profile', 'start', 'submit', 'testId', 'timeoutMin', 'url', 'waitGate', 'yes'
+  'account', 'answers', 'answersFile', 'autoFill', 'cdp', 'dryRun', 'errors', 'examId',
+  'headless', 'help', 'out', 'profile', 'start', 'submit', 'testId', 'timeoutMin',
+  'url', 'waitGate', 'yes'
 ].sort());
 assert.equal(defaults.url, INTRO_URL);
 assert.equal(defaults.testId, 'test-abc123');
@@ -154,6 +156,23 @@ assert.equal(envConfig.profile, path.resolve('C:/tmp/env-prof'));
 const cdpConfig = thiCli.resolveBrowserConfig({ cdp: 'http://127.0.0.1:9222' }, {});
 assert.equal(cdpConfig.mode, 'cdp');
 assert.equal(cdpConfig.cdp, 'http://127.0.0.1:9222');
+const accountConfig = thiCli.resolveBrowserConfig({ account: 'phongnn238' }, {});
+assert.equal(accountConfig.mode, 'profile');
+assert.match(accountConfig.profile, /cache[\\/]thi-exam[\\/]profiles[\\/]phongnn238$/);
+const accountArgs = thiCli.parseArgs([
+  'https://thi.onluyen.vn/exam-school/exam/6b2627b1fa2f5507d4724477',
+  '--account', 'phongnn238'
+]);
+assert.deepEqual(accountArgs.errors, []);
+assert.equal(accountArgs.account, 'phongnn238');
+assert.equal(accountArgs.examId, '6b2627b1fa2f5507d4724477');
+assert.equal(accountArgs.testId, null);
+assert.equal(accountArgs.dryRun, true);
+assert.equal(
+  thiCli.resolveExamTestId ? typeof thiCli.resolveExamTestId : null,
+  'function'
+);
+assert.equal(typeof thiCli.resolveAccountFromVault, 'function');
 
 // --- resolveAnswersRaw ---
 assert.equal(thiCli.resolveAnswersRaw({ answers: '1A 2B', answersFile: null }), '1A 2B');
@@ -418,4 +437,303 @@ const submitNoYesRun = runCli([INTRO_URL, '--submit']);
 assert.equal(submitNoYesRun.status, 2);
 assert.match(submitNoYesRun.stderr, /--submit cần kèm --yes/);
 
-console.log('OK: thi-exam CLI parseArgs, safety actions, server timing, fixture answer keys, plan and summary passed!');
+// --- xác minh nộp bài qua server (không phụ thuộc modal) ---
+(async () => {
+  assert.equal(thiCli.isSubmittedInfo(null), false);
+  assert.equal(thiCli.isSubmittedInfo({ status: 0 }), false);
+  assert.equal(thiCli.isSubmittedInfo({ data: { status: 2 } }), true);
+  assert.equal(thiCli.isSubmittedInfo({ status: '2' }), true);
+  assert.equal(thiCli.isSubmittedInfo({ status: 1, dataAnswerSubmit: '[]' }), false);
+  assert.equal(thiCli.isSubmittedInfo({ status: 1, dataAnswerSubmit: '[{"x":1}]' }), false);
+  assert.equal(thiCli.summarizeSubmission({ status: 1, dataAnswerSubmit: { a: 1 } }).answeredCount, 1);
+  assert.equal(thiCli.summarizeSubmission({ status: 2, dataAnswerSubmit: 'invalid-json' }).answeredCount, 0);
+  assert.equal(thiCli.summarizeSubmission({ status: 2, totalScore: null }).totalScore, null);
+  assert.equal(thiCli.summarizeSubmission({ status: 2, totalScore: '0' }).totalScore, 0);
+
+  {
+    let response = { status: 1, dataAnswerSubmit: { a: 1 } };
+    const navigations = [];
+    const reads = [];
+    const output = [];
+    let closedCount = 0;
+    let disconnectCount = 0;
+    const page = {
+      goto: async url => { navigations.push(url); },
+      url: () => navigations.at(-1),
+      $: async () => null,
+      evaluate: async (callback, params) => {
+        if (!callback.name) return { token: true };
+        assert.equal(callback.name, 'pageFetchTestInfo');
+        reads.push(params.testId);
+        return { ok: true, data: response };
+      },
+      close: async () => { closedCount += 1; }
+    };
+    // The mock has no hooks for page scripts, reloads, clicks or other writes.
+    const puppeteerPath = require.resolve('puppeteer');
+    const puppeteer = require(puppeteerPath);
+    require.cache[puppeteerPath].exports = {
+      connect: async () => ({
+        newPage: async () => page,
+        disconnect: async () => { disconnectCount += 1; }
+      })
+    };
+    const logger = mock.method(console, 'log', message => { output.push(message); });
+    try {
+      const args = [DOING_URL, '--cdp', 'http://127.0.0.1:9222', '--dry-run'];
+      assert.equal(await thiCli.main(args), 0);
+      assert.match(output.join('\n'), /đã lưu 1 câu, chưa có xác nhận nộp bài/);
+      output.length = 0;
+      response = { status: 2, totalScore: 0, maxScore: 10 };
+      assert.equal(await thiCli.main(args), 0);
+      assert.match(output.join('\n'), /Trạng thái: đã nộp \(điểm=0\/10/);
+      assert.deepEqual(navigations, [INTRO_URL, INTRO_URL]);
+      assert.deepEqual(reads, ['test-abc123', 'test-abc123']);
+      assert.equal(closedCount, 2);
+      assert.equal(disconnectCount, 2);
+    } finally {
+      logger.mock.restore();
+      require.cache[puppeteerPath].exports = puppeteer;
+    }
+  }
+
+  const fullInfo = {
+    data: {
+      status: 2,
+      totalScore: 100,
+      maxScore: 100,
+      totalCorrect: 20,
+      totalIncorrect: 0,
+      totalSkip: 0,
+      durationDoing: 848,
+      dataAnswerSubmit: JSON.stringify(Array.from({ length: 20 }, (_, index) => ({ index })))
+    }
+  };
+  const parsedSummary = thiCli.summarizeSubmission(fullInfo);
+  assert.equal(parsedSummary.submitted, true);
+  assert.equal(parsedSummary.totalScore, 100);
+  assert.equal(parsedSummary.answeredCount, 20);
+  const summaryText = thiCli.formatSubmissionSummary(parsedSummary);
+  assert.match(summaryText, /100\/100/);
+  assert.match(summaryText, /status=2/);
+
+  function fakePage() {
+    return { url: () => DOING_URL };
+  }
+  const timingOpen = { canSubmitNow: true, gateReason: 'ok' };
+
+  // Nộp 1 bước: không có modal xác nhận, server xác nhận ngay sau lần bấm đầu.
+  {
+    let clock = 0;
+    let serverSubmitted = false;
+    let clicks = 0;
+    const result = await thiCli.submitExam(fakePage(), 'test-abc123', timingOpen, {
+      now: () => clock,
+      sleep: async ms => { clock += ms; },
+      pollMs: 10,
+      retryMs: 1000,
+      totalWaitMs: 500,
+      fetchTestInfo: async () => ({
+        ok: true,
+        data: serverSubmitted ? { status: 2, totalScore: 9, maxScore: 10, dataAnswerSubmit: '{"1":"A"}' } : { status: 1 }
+      }),
+      probeCompletion: async () => ({ completed: false }),
+      readRoute: () => ({ kind: 'doing', testId: 'test-abc123', isExamSchool: true, pathname: '/exam-school/doing/test-abc123' }),
+      clickSubmit: async () => { clicks += 1; serverSubmitted = true; return { ok: true, text: 'Nộp bài' }; },
+      clickConfirm: async () => ({ ok: false, error: 'confirm_not_found' }),
+      log: () => {}
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.signal, 'server:test/info');
+    assert.equal(result.alreadySubmitted, false);
+    assert.equal(result.attempts, 1);
+    assert.equal(clicks, 1);
+    assert.equal(result.summary.totalScore, 9);
+  }
+
+  // Không có modal + server chưa cập nhật ngay: phải bấm lại cho tới khi server xác nhận.
+  {
+    let clock = 0;
+    let clicks = 0;
+    let confirms = 0;
+    const result = await thiCli.submitExam(fakePage(), 'test-abc123', timingOpen, {
+      now: () => clock,
+      sleep: async ms => { clock += ms; },
+      pollMs: 200,
+      retryMs: 1000,
+      totalWaitMs: 5000,
+      fetchTestInfo: async () => ({ ok: true, data: clicks >= 2 ? { status: 2, totalScore: 8 } : { status: 1 } }),
+      probeCompletion: async () => ({ completed: false }),
+      readRoute: () => ({ kind: 'doing', testId: 'test-abc123', isExamSchool: true, pathname: '/exam-school/doing/test-abc123' }),
+      clickSubmit: async () => { clicks += 1; return { ok: true, text: 'Nộp bài' }; },
+      clickConfirm: async () => { confirms += 1; return { ok: false, error: 'confirm_not_found' }; },
+      log: () => {}
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.attempts, 2);
+    assert.equal(clicks, 2);
+    assert.equal(confirms, 2);
+    assert.equal(result.summary.totalScore, 8);
+  }
+
+  // DOM báo đã nộp nhưng server chưa ghi nhận: vẫn poll tới khi server xác nhận (không thoát sớm).
+  {
+    let clock = 0;
+    let polls = 0;
+    let clicks = 0;
+    const result = await thiCli.submitExam(fakePage(), 'test-abc123', timingOpen, {
+      now: () => clock,
+      sleep: async ms => { clock += ms; },
+      pollMs: 100,
+      retryMs: 100000,
+      totalWaitMs: 1500,
+      fetchTestInfo: async () => {
+        polls += 1;
+        return { ok: true, data: polls >= 4 ? { status: 2, dataAnswerSubmit: [{ a: 1 }] } : { status: 1 } };
+      },
+      probeCompletion: async () => (clicks > 0
+        ? { completed: true, signal: 'Nộp bài thành công' }
+        : { completed: false, signal: null }),
+      readRoute: () => (clicks > 0
+        ? { kind: 'intro', testId: 'test-abc123', isExamSchool: true, pathname: '/exam-school/test-abc123' }
+        : { kind: 'doing', testId: 'test-abc123', isExamSchool: true, pathname: '/exam-school/doing/test-abc123' }),
+      clickSubmit: async () => { clicks += 1; return { ok: true, text: 'Nộp bài' }; },
+      clickConfirm: async () => ({ ok: false, error: 'confirm_not_found' }),
+      log: () => {}
+    });
+    assert.equal(result.ok, true);
+    assert.equal(clicks, 1, 'route đã đổi khỏi doing thì không bấm thêm');
+    assert.ok(polls >= 4);
+  }
+
+  // Server không xác nhận trong toàn bộ thời gian chờ -> báo lỗi sau khi đã thử bấm nút.
+  {
+    let clock = 0;
+    let clicks = 0;
+    const result = await thiCli.submitExam(fakePage(), 'test-abc123', timingOpen, {
+      now: () => clock,
+      sleep: async ms => { clock += ms; },
+      pollMs: 100,
+      retryMs: 1000,
+      totalWaitMs: 500,
+      fetchTestInfo: async () => ({ ok: true, data: { status: 1 } }),
+      probeCompletion: async () => ({ completed: false }),
+      readRoute: () => ({ kind: 'doing', testId: 'test-abc123', isExamSchool: true, pathname: '/exam-school/doing/test-abc123' }),
+      clickSubmit: async () => { clicks += 1; return { ok: true, text: 'Nộp bài' }; },
+      clickConfirm: async () => ({ ok: false, error: 'confirm_not_found' }),
+      log: () => {}
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /server chưa xác nhận/);
+    assert.equal(clicks, 1);
+  }
+
+  // Server đã nộp từ trước -> không bấm gì thêm.
+  {
+    let clicks = 0;
+    const result = await thiCli.submitExam(fakePage(), 'test-abc123', timingOpen, {
+      now: () => 0,
+      sleep: async () => {},
+      totalWaitMs: 100,
+      fetchTestInfo: async () => ({ ok: true, data: { status: 2, totalScore: 7 } }),
+      probeCompletion: async () => ({ completed: true, signal: 'route:history' }),
+      readRoute: () => ({ kind: 'history', testId: 'test-abc123', isExamSchool: true, pathname: '/exam-school/history/test-abc123' }),
+      clickSubmit: async () => { clicks += 1; return { ok: true, text: 'Nộp bài' }; },
+      clickConfirm: async () => ({ ok: true, text: 'Xác nhận' }),
+      log: () => {}
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.alreadySubmitted, true);
+    assert.equal(clicks, 0);
+  }
+
+  // Cổng chưa mở thì từ chối.
+  {
+    const result = await thiCli.submitExam(fakePage(), 'test-abc123', { canSubmitNow: false, gateReason: 'before_two_thirds' }, { log: () => {} });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /before_two_thirds/);
+  }
+
+  // fillAnswers: retry pass, xác minh checked, báo câu chưa điền được.
+  {
+    const checked = new Map();
+    let attempts = 0;
+    const page = {
+      async waitForFunction() {},
+      async evaluate(fn, arg) {
+        if (fn.name === 'pageIsOptionChecked') {
+          const ok = !!checked.get(arg.stepId);
+          return { ok, checked: ok, reason: ok ? null : 'not_checked' };
+        }
+        attempts += 1;
+        if (attempts === 1) return { ok: false, checked: false, reason: 'not_checked' };
+        checked.set(arg.stepId, true);
+        return { ok: true, checked: true };
+      }
+    };
+    const fillRes = await thiCli.fillAnswers(page, [
+      { stepId: 's1', number: 1, letter: 'A', index: 0, idOption: 'o1' }
+    ], {
+      timing: { deadlineAt: 9999999999, serverOffset: 0 },
+      delayMs: 0,
+      retryPauseMs: 0,
+      retryPasses: 3,
+      now: () => 1000,
+      sleep: async () => {}
+    });
+    assert.equal(fillRes.clicked, 1);
+    assert.equal(fillRes.verified, 1);
+    assert.equal(fillRes.results[0].attempts, 2);
+    assert.equal(fillRes.results[0].ok, true);
+  }
+  {
+    const page = {
+      async waitForFunction() {},
+      async evaluate(fn, arg) {
+        if (fn.name === 'pageIsOptionChecked') return { ok: false, checked: false, reason: 'not_checked' };
+        return { ok: false, checked: false, reason: 'radio_not_found' };
+      }
+    };
+    const fillRes = await thiCli.fillAnswers(page, [
+      { stepId: 's1', number: 1, letter: 'A', index: 0, idOption: 'o1' }
+    ], {
+      timing: { deadlineAt: 9999999999, serverOffset: 0 },
+      delayMs: 0,
+      retryPauseMs: 0,
+      retryPasses: 2,
+      now: () => 1000,
+      sleep: async () => {}
+    });
+    assert.equal(fillRes.clicked, 0);
+    assert.equal(fillRes.verified, 0);
+    assert.equal(fillRes.results[0].ok, false);
+    assert.equal(fillRes.results[0].reason, 'radio_not_found');
+    assert.equal(fillRes.results[0].attempts, 2);
+  }
+  {
+    const page = {
+      async waitForFunction() {},
+      async evaluate(fn) {
+        if (fn.name === 'pageIsOptionChecked') return { ok: false, checked: false, reason: 'not_checked' };
+        return { ok: true, checked: true };
+      }
+    };
+    const fillRes = await thiCli.fillAnswers(page, [
+      { stepId: 's1', number: 1, letter: 'A', index: 0, idOption: 'o1' }
+    ], {
+      timing: { deadlineAt: 9999999999, serverOffset: 0 },
+      delayMs: 0,
+      retryPauseMs: 0,
+      retryPasses: 1,
+      now: () => 1000,
+      sleep: async () => {}
+    });
+    assert.equal(fillRes.results[0].ok, false);
+    assert.equal(fillRes.results[0].reason, 'not_checked');
+  }
+
+  console.log('OK: thi-exam CLI parseArgs, safety actions, server timing, fixture answer keys, plan, summary, submit & fill passed!');
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

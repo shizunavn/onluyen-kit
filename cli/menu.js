@@ -8,6 +8,7 @@ const childProcess = require('node:child_process');
 const accountVault = require('./account-vault');
 const bulkRunner = require('./bulk-runner');
 const targets = require('./submission-targets');
+const { parseArgs: parseThiExamArgs } = require('./thi-exam');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_CONFIG_FILE = path.join(ROOT, 'config.json');
@@ -295,20 +296,23 @@ async function promptTargetLinks({ allowBulkFallback = true } = {}) {
   const savedLinks = readBulkLinks();
   while (true) {
     const hint = allowBulkFallback && savedLinks.length
-      ? `Dán link bài tập (1 hoặc nhiều link, Enter để dùng ${savedLinks.length} link trong bulk-tests.txt, 0 để hủy): `
-      : 'Dán link bài tập (1 hoặc nhiều link, 0 để hủy): ';
+      ? `Dán link bài tập app.onluyen.vn hoặc thi.onluyen.vn/exam-school/... (Enter để dùng ${savedLinks.length} link trong bulk-tests.txt, 0 để hủy): `
+      : 'Dán link bài tập app.onluyen.vn hoặc thi.onluyen.vn/exam-school/... (0 để hủy): ';
     const raw = await askLine(hint);
     if (raw === '0') return null;
     if (!raw) {
       if (allowBulkFallback && savedLinks.length) {
         return { urls: [], linksFile: 'bulk-tests.txt', count: savedLinks.length };
       }
-      console.log('  bulk-tests.txt đang trống. Hãy dán ít nhất 1 link https://app.onluyen.vn/...');
+      console.log('  bulk-tests.txt đang trống. Hãy dán ít nhất 1 link https://app.onluyen.vn/... hoặc link thi.onluyen.vn/exam-school/...');
       continue;
+    }
+    if (isThiExamUrl(raw)) {
+      return { thiUrl: raw, urls: [], linksFile: null, count: 1 };
     }
     const parsed = parseLinksInput(raw);
     if (!parsed.length) {
-      console.log('  Không tìm thấy link https://app.onluyen.vn/... hợp lệ. Vui lòng dán lại.');
+      console.log('  Không tìm thấy link https://app.onluyen.vn/... hoặc https://thi.onluyen.vn/exam-school/... hợp lệ. Vui lòng dán lại.');
       continue;
     }
     return { urls: parsed, linksFile: null, count: parsed.length };
@@ -318,6 +322,10 @@ async function promptTargetLinks({ allowBulkFallback = true } = {}) {
 async function flowSolveExam() {
   const target = await promptTargetLinks({ allowBulkFallback: true });
   if (!target) return;
+  if (target.thiUrl) {
+    await flowThiExam(target.thiUrl);
+    return;
+  }
 
   const vaultInfo = safeListVault();
   if (!vaultInfo.ok) {
@@ -730,11 +738,119 @@ async function menuBulkLinks() {
   }
 }
 
+function isThiExamUrl(value) {
+  const url = String(value || '').trim();
+  if (!/^https:\/\//i.test(url)) return false;
+  const args = parseThiExamArgs([url]);
+  return args.errors.length === 0 && !!(args.testId || args.examId);
+}
+
+function buildThiExamArgs(options = {}) {
+  const url = String(options.url || '').trim();
+  const argv = [url];
+  if (options.account) argv.push('--account', String(options.account));
+  if (options.profile) argv.push('--profile', String(options.profile));
+  if (options.dryRun) argv.push('--dry-run');
+  if (options.start) argv.push('--start', '--yes');
+  if (options.answersFile) argv.push('--answers-file', String(options.answersFile));
+  else if (options.answers) argv.push('--answers', String(options.answers));
+  if (options.autoFill) argv.push('--auto-fill');
+  if (options.submit) argv.push('--submit', '--yes');
+  if (options.waitGate) argv.push('--wait-gate');
+  return argv;
+}
+
+async function flowThiExam(initialUrl = null) {
+  const url = initialUrl
+    ? String(initialUrl).trim()
+    : (await askLine('Dán URL bài thi thi.onluyen.vn/exam-school/... (0 để hủy): ')).trim();
+  if (!url || url === '0') return;
+  if (!isThiExamUrl(url)) {
+    console.log('  URL không hợp lệ. Cần https://thi.onluyen.vn/exam-school/<testId>, /doing/<testId> hoặc /exam/<examId>.');
+    return;
+  }
+
+  const vaultInfo = safeListVault();
+  if (!vaultInfo.ok) {
+    console.log(`  Lỗi vault: ${vaultInfo.error}`);
+    return;
+  }
+  const enabledAccounts = vaultInfo.accounts.filter(a => a.enabled !== false);
+  if (!enabledAccounts.length) {
+    console.log('  Chưa có tài khoản nào đang BẬT. Hãy vào mục [3] Quản lý tài khoản để thêm trước.');
+    return;
+  }
+  console.log('\nTài khoản đang BẬT:');
+  printNumberedAccounts(enabledAccounts);
+  let account = null;
+  while (!account) {
+    const pick = (await askLine(`Chọn 1 tài khoản cho bài thi (1-${enabledAccounts.length}, 0 để hủy): `)).trim();
+    if (pick === '0') return;
+    if (!pick && enabledAccounts.length === 1) {
+      account = enabledAccounts[0];
+      break;
+    }
+    try {
+      const indices = parseNumberSelection(pick, enabledAccounts.length);
+      if (indices.length !== 1) {
+        console.log('  Vui lòng chọn đúng 1 tài khoản.');
+        continue;
+      }
+      account = enabledAccounts[indices[0] - 1];
+    } catch (error) {
+      console.log(`  ${error.message}`);
+    }
+  }
+  const accountKey = account.label || account.id || account.username;
+
+  console.log('\nChọn thao tác cho thi.onluyen.vn:');
+  console.log('  [1] Chạy thử (chỉ đọc test/info, KHÔNG bắt đầu) [mặc định]');
+  console.log('  [2] Bắt đầu bài thi (gọi API /test/start)');
+  console.log('  [3] Làm bài + điền đáp án (không nộp)');
+  console.log('  [4] Làm bài + điền đáp án + NỘP khi đủ cổng thời gian');
+  console.log('  [0] Quay lại');
+  const action = (await askLine('Chọn [1]: ')).trim() || '1';
+  if (action === '0') return;
+
+  const options = { url, account: accountKey, dryRun: action === '1' };
+  if (action === '2') {
+    const confirm = await askLine('Xác nhận BẮT ĐẦU bài thi thật (sẽ bắt đầu tính giờ)? Gõ y để tiếp tục: ');
+    if (!/^y(es)?$/i.test(confirm)) {
+      console.log('  Đã hủy.');
+      return;
+    }
+    options.start = true;
+  } else if (action === '3' || action === '4') {
+    const rawAnswers = (await askLine('Nhập đường dẫn file đáp án (hoặc dán trực tiếp key 1A 2B..., 0 để hủy): ')).trim();
+    if (!rawAnswers || rawAnswers === '0') return;
+    if (fs.existsSync(rawAnswers)) options.answersFile = rawAnswers;
+    else options.answers = rawAnswers;
+    options.start = true;
+    options.autoFill = true;
+    if (action === '4') {
+      const confirm = await askLine('Xác nhận ĐIỀN và NỘP BÀI THẬT khi đủ cổng? Gõ y để tiếp tục: ');
+      if (!/^y(es)?$/i.test(confirm)) {
+        console.log('  Đã hủy.');
+        return;
+      }
+      options.submit = true;
+      options.waitGate = true;
+    }
+  } else if (action !== '1') {
+    console.log('  Lựa chọn không hợp lệ.');
+    return;
+  }
+
+  const res = await runNodeScript('cli/thi-exam.js', buildThiExamArgs(options));
+  console.log(`\nHoàn tất (mã thoát: ${res.code}${res.signal ? `, signal: ${res.signal}` : ''}).`);
+}
+
 function printHelp() {
   console.log([
     'OnluyenKit Interactive Launcher (không cần nhớ cờ CLI)',
     'Cách dùng: chạy `node cli/menu.js`, `npm start`, hoặc nhấp đúp `start.bat` trên Windows.',
     'Bảng điều khiển web: `npm run dashboard` (hoặc `start.bat dashboard`).',
+    'Thi exam-school: `node cli/thi-exam.js <url> --account <tên>` (hoặc `start.bat thi <url> --account <tên>`).',
     'Hỗ trợ làm bài, quét trạng thái History, quản lý tài khoản mã hóa, chỉnh config.json và bulk-tests.txt.'
   ].join('\n'));
 }
@@ -742,7 +858,7 @@ function printHelp() {
 async function runMenu() {
   while (true) {
     printBanner();
-    console.log('  [1] Làm bài tập (tự động API / Prompt AI ngoài / file JSON)');
+    console.log('  [1] Làm bài (app.onluyen.vn — tự động API/Prompt AI/file JSON; hoặc dán link thi.onluyen.vn/exam-school/...)');
     console.log('  [2] Quét nhanh bài tập (xem ai đã làm & gom đáp án History)');
     console.log('  [3] Quản lý tài khoản (xem, thêm, nhập hàng loạt, verify)');
     console.log('  [4] Cài đặt nhanh (ẩn/hiện Chrome, số luồng, chế độ mặc định)');
@@ -795,6 +911,8 @@ module.exports = {
   parseNumberSelection,
   parseLinksInput,
   buildBulkArgs,
+  isThiExamUrl,
+  buildThiExamArgs,
   readBulkLinks,
   writeBulkLinks,
   saveRunnerConfig,

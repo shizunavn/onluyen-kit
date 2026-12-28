@@ -32,6 +32,15 @@
  *      (fileAnswerUser / dữ liệu S3: data:[{ stepId, dataOptionId:[idOption], ... }])
  *  - buildSubmitPayload(testInfo, answerFile, nowSec) -> payload PUT receive/answer | null
  *  - isSubmitSuccessStatus(status) -> boolean (status ∈ [1,2,4,7])
+ *  - unwrapTestInfo(payload) -> info | null (bóc { data } / { data: { data } } / chuỗi JSON)
+ *  - isSubmittedInfo(payload) -> boolean (chỉ status=2 của test/info xác nhận đã nộp)
+ *  - summarizeSubmission(payload) -> { testId, status, submitted, totalCorrect, totalIncorrect,
+ *      totalSkip, totalScore, maxScore, durationDoing, answeredCount } | null
+ *  - formatSubmissionSummary(summary) -> string
+ *  - runSubmitFlow(env) -> Promise<{ ok, signal?, info?, summary?, alreadySubmitted?, attempts, error? }>
+ *      env: { testId, timing, fetchTestInfo, clickSubmit, clickConfirm?, probeCompletion?,
+ *             readRoute?, now?, sleep?, log?, pollMs?, retryMs?, totalWaitMs?, confirmTimeoutMs? }
+ *      (dùng chung CLI + content script; server test/info là nguồn xác nhận duy nhất)
  *  - evaluateStartGuard(testInfo, { testId?, nowSec? }) -> { ok, reason, message, alreadyStarted?,
  *      navigateTo, warnings, nowSec }
  *      reason: 'ok' | 'info_missing' | 'info_invalid' | 'no_access' | 'already_started' | 'not_yet' | 'expired'
@@ -88,6 +97,13 @@
     submitGateFraction: 2 / 3
   });
   const SUBMIT_SUCCESS_STATUSES = Object.freeze([1, 2, 4, 7]);
+  const SUBMIT_FLOW = Object.freeze({
+    clickTimeoutMs: 5000,
+    pollMs: 800,
+    retryMs: 7000,
+    totalWaitMs: 60000,
+    confirmTimeoutMs: 2500
+  });
 
   function CHEAT_LOG_KEY(userId, testId) {
     return `cheating_logs_${userId}_${testId}`;
@@ -871,8 +887,20 @@
       }
     }
 
-    if (info.isFullscreen === true && info.isMonitor === true) {
-      warnings.push('Bài thi bật fullscreen + giám sát (isMonitor): app gốc kiểm tra chế độ ứng dụng cài màn hình chính (standalone) trước khi bắt đầu.');
+    if (info.isFullscreen === true || info.isMonitor === true) {
+      const modes = [];
+      if (info.isFullscreen === true) modes.push('fullscreen');
+      if (info.isMonitor === true) modes.push('giám sát (isMonitor)');
+      warnings.push(`Bài thi bật ${modes.join(' + ')}: app gốc kiểm tra chế độ ứng dụng cài màn hình chính (standalone) trước khi bắt đầu.`);
+    }
+    if (info.canSubmitAnytime !== true) {
+      const durationNum = toFiniteNumber(info.duration);
+      if (!Number.isFinite(durationNum) || durationNum <= 0) {
+        warnings.push('Thiếu thời lượng hợp lệ (duration) trong test/info — không xác định được cổng nộp 2/3 thời gian.');
+      } else {
+        const gateSec = Math.max(TIMING.earlySubmitBlockSeconds, Math.ceil(durationNum * 60 * TIMING.submitGateFraction));
+        warnings.push(`Cổng nộp bài: chỉ được nộp sau 3 phút và 2/3 thời lượng (~${Math.round(gateSec / 6) / 10} phút tính từ lúc bắt đầu); tool sẽ chờ đủ cổng trước khi bấm nộp.`);
+      }
     }
 
     return { ok: true, reason: 'ok', message: null, navigateTo: null, warnings, nowSec };
@@ -968,6 +996,244 @@
   function isSubmitSuccessStatus(status) {
     const n = Number(status);
     return SUBMIT_SUCCESS_STATUSES.includes(n);
+  }
+
+  // Bóc payload test/info: chấp nhận chuỗi JSON, { data: info } hoặc { data: { data: info } }.
+  function unwrapTestInfo(payload) {
+    let value = payload;
+    if (typeof value === 'string') {
+      try { value = JSON.parse(value); } catch (_err) { return null; }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (value.data && typeof value.data === 'object' && !Array.isArray(value.data)) {
+      const inner = value.data.data;
+      value = inner && typeof inner === 'object' && !Array.isArray(inner) ? inner : value.data;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    return value;
+  }
+
+  function submissionAnswerCount(info) {
+    const value = info && typeof info === 'object' ? info.dataAnswerSubmit : null;
+    if (value === null || value === undefined) return 0;
+    let parsed = value;
+    if (typeof parsed === 'string') {
+      const trimmed = parsed.trim();
+      if (!trimmed) return 0;
+      try { parsed = JSON.parse(trimmed); } catch (_err) { return 0; }
+    }
+    if (Array.isArray(parsed)) return parsed.length;
+    if (parsed && typeof parsed === 'object') return Object.keys(parsed).length;
+    return 0;
+  }
+
+  // Nguồn xác nhận nộp bài duy nhất là test/info: status=2.
+  // dataAnswerSubmit chỉ là số câu đã lưu, có thể xuất hiện khi bài còn đang làm (status=1).
+  function isSubmittedInfo(payload) {
+    const info = unwrapTestInfo(payload);
+    return !!info && (info.status === 2 || info.status === '2');
+  }
+
+  function summarizeSubmission(payload) {
+    const info = unwrapTestInfo(payload);
+    if (!info || typeof info !== 'object') return null;
+    const num = key => {
+      const raw = info[key];
+      if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null;
+      const value = Number(raw);
+      return Number.isFinite(value) ? value : null;
+    };
+    return {
+      testId: info.testId !== undefined && info.testId !== null ? String(info.testId) : null,
+      status: info.status !== undefined ? info.status : null,
+      submitted: isSubmittedInfo(info),
+      totalCorrect: num('totalCorrect'),
+      totalIncorrect: num('totalIncorrect'),
+      totalSkip: num('totalSkip'),
+      totalScore: num('totalScore'),
+      maxScore: num('maxScore'),
+      durationDoing: num('durationDoing'),
+      answeredCount: submissionAnswerCount(info)
+    };
+  }
+
+  function formatSubmissionSummary(summary) {
+    if (!summary || typeof summary !== 'object') return 'không có dữ liệu test/info';
+    const parts = [];
+    if (summary.totalScore !== null && summary.totalScore !== undefined) {
+      const max = summary.maxScore !== null && summary.maxScore !== undefined ? `/${summary.maxScore}` : '';
+      parts.push(`điểm=${summary.totalScore}${max}`);
+    }
+    if (summary.totalCorrect !== null && summary.totalCorrect !== undefined) parts.push(`đúng=${summary.totalCorrect}`);
+    if (summary.totalIncorrect !== null && summary.totalIncorrect !== undefined) parts.push(`sai=${summary.totalIncorrect}`);
+    if (summary.totalSkip !== null && summary.totalSkip !== undefined) parts.push(`bỏ=${summary.totalSkip}`);
+    if (summary.answeredCount) parts.push(`đã lưu=${summary.answeredCount} câu`);
+    if (summary.status !== null && summary.status !== undefined) parts.push(`status=${summary.status}`);
+    return parts.length ? parts.join(', ') : 'đã nộp';
+  }
+
+  // Vòng nộp bài dùng chung CLI + content script. Không tin modal/DOM: chỉ coi test/info status=2
+  // là xác nhận; DOM/route/IDB chỉ là gợi ý. Bấm lại nút Nộp mỗi retryMs tới khi hết totalWaitMs.
+  async function runSubmitFlow(env) {
+    const e = env && typeof env === 'object' ? env : {};
+    const testId = e.testId === undefined || e.testId === null ? '' : String(e.testId);
+    const timing = e.timing || null;
+    const now = typeof e.now === 'function' ? e.now : () => Date.now();
+    const wait = typeof e.sleep === 'function'
+      ? e.sleep
+      : ms => new Promise(resolve => setTimeout(resolve, ms));
+    const log = typeof e.log === 'function' ? e.log : () => {};
+    const totalWaitMs = Number.isFinite(e.totalWaitMs) ? Math.max(0, e.totalWaitMs) : SUBMIT_FLOW.totalWaitMs;
+    const pollMs = Number.isFinite(e.pollMs) ? Math.max(0, e.pollMs) : SUBMIT_FLOW.pollMs;
+    const retryMs = Number.isFinite(e.retryMs) ? Math.max(0, e.retryMs) : SUBMIT_FLOW.retryMs;
+    const clickTimeoutMs = Number.isFinite(e.clickTimeoutMs) ? e.clickTimeoutMs : SUBMIT_FLOW.clickTimeoutMs;
+    const confirmTimeoutMs = Number.isFinite(e.confirmTimeoutMs) ? e.confirmTimeoutMs : SUBMIT_FLOW.confirmTimeoutMs;
+    const fetchInfo = e.fetchTestInfo;
+    const clickSubmit = e.clickSubmit;
+    const clickConfirm = typeof e.clickConfirm === 'function'
+      ? e.clickConfirm
+      : async () => ({ ok: false, error: 'confirm_not_supported' });
+    const probe = typeof e.probeCompletion === 'function'
+      ? e.probeCompletion
+      : async () => ({ completed: false, signal: null });
+    const readRoute = typeof e.readRoute === 'function' ? e.readRoute : () => null;
+
+    if (!timing || timing.canSubmitNow !== true) {
+      return { ok: false, error: `cổng nộp chưa mở (gate=${timing ? timing.gateReason : 'no_timing'})` };
+    }
+    if (typeof fetchInfo !== 'function') return { ok: false, error: 'thiếu fetchTestInfo' };
+    if (typeof clickSubmit !== 'function') return { ok: false, error: 'thiếu clickSubmit' };
+
+    let routeAtStart = null;
+    try { routeAtStart = readRoute(); } catch (_err) { routeAtStart = null; }
+    if (routeAtStart && (routeAtStart.kind !== 'doing' || String(routeAtStart.testId) !== testId)) {
+      // Có thể bài đã được nộp trước đó và trang đã chuyển hướng: kiểm tra server trước khi từ chối.
+      let early = null;
+      try { early = await fetchInfo(); } catch (_err) { early = null; }
+      if (early && early.ok && isSubmittedInfo(early.data)) {
+        const info = unwrapTestInfo(early.data);
+        return {
+          ok: true,
+          signal: 'server:test/info',
+          info,
+          summary: summarizeSubmission(info),
+          alreadySubmitted: true,
+          attempts: 0,
+          clicks: 0,
+          confirms: 0
+        };
+      }
+      return { ok: false, error: `không ở trang doing (hiện tại: ${routeAtStart.pathname ? routeAtStart.pathname : 'không rõ'})` };
+    }
+
+    const startedAt = now();
+    const deadline = startedAt + totalWaitMs;
+    let attempts = 0;
+    let clicks = 0;
+    let confirms = 0;
+    let lastClickAt = -Infinity;
+    let lastError = null;
+    let lastInfo = null;
+    let lastSummary = null;
+    let probeHint = null;
+
+    const serverCheck = async () => {
+      let infoRes = null;
+      try { infoRes = await fetchInfo(); } catch (err) {
+        lastError = err && err.message ? err.message : String(err);
+        return null;
+      }
+      if (!infoRes || !infoRes.ok) {
+        lastError = infoRes && infoRes.error ? infoRes.error : 'Không gọi được test/info';
+        return null;
+      }
+      const info = unwrapTestInfo(infoRes.data);
+      if (info) {
+        lastInfo = info;
+        lastSummary = summarizeSubmission(info);
+      }
+      if (info && isSubmittedInfo(info)) return { info, summary: lastSummary };
+      return null;
+    };
+
+    while (true) {
+      const confirmed = await serverCheck();
+      if (confirmed) {
+        return {
+          ok: true,
+          signal: 'server:test/info',
+          info: confirmed.info,
+          summary: confirmed.summary,
+          alreadySubmitted: clicks === 0,
+          attempts,
+          clicks,
+          confirms
+        };
+      }
+      try {
+        const hint = await probe();
+        if (hint && hint.completed && hint.signal) probeHint = hint.signal;
+      } catch (_err) { /* ignore */ }
+      let route = null;
+      try { route = readRoute(); } catch (_err) { route = null; }
+      const onDoing = !route || (route.kind === 'doing' && String(route.testId) === testId);
+      if (onDoing && now() - lastClickAt >= retryMs) {
+        lastClickAt = now();
+        attempts += 1;
+        try {
+          const submitRes = await clickSubmit(clickTimeoutMs);
+          if (submitRes && submitRes.ok) {
+            clicks += 1;
+            log(attempts === 1
+              ? `Đã bấm nút "${submitRes.text || 'Nộp bài'}".`
+              : `Đã bấm lại nút "${submitRes.text || 'Nộp bài'}" (lần ${attempts}).`);
+            try {
+              const confirmRes = await clickConfirm(confirmTimeoutMs);
+              if (confirmRes && confirmRes.ok) {
+                confirms += 1;
+                log(`Đã bấm xác nhận nộp bài: "${confirmRes.text || 'Xác nhận'}".`);
+              } else if (attempts === 1) {
+                log('Không thấy modal xác nhận — vẫn kiểm tra server (có thể nộp một bước).');
+              }
+            } catch (err) {
+              lastError = err && err.message ? err.message : String(err);
+            }
+          } else {
+            lastError = submitRes && submitRes.error ? submitRes.error : 'không bấm được nút Nộp bài';
+            if (attempts === 1) log(`Chưa bấm được nút "Nộp bài": ${lastError} — sẽ thử lại.`);
+          }
+        } catch (err) {
+          lastError = err && err.message ? err.message : String(err);
+        }
+      }
+      const remaining = deadline - now();
+      if (remaining <= 0) break;
+      await wait(Math.min(pollMs, remaining));
+    }
+
+    const finalCheck = await serverCheck();
+    if (finalCheck) {
+      return {
+        ok: true,
+        signal: 'server:test/info',
+        info: finalCheck.info,
+        summary: finalCheck.summary,
+        alreadySubmitted: clicks === 0,
+        attempts,
+        clicks,
+        confirms
+      };
+    }
+    return {
+      ok: false,
+      error: `server chưa xác nhận nộp bài sau ${Math.round(totalWaitMs / 1000)}s (${attempts} lần bấm, ${confirms} lần xác nhận${lastError ? `; lỗi cuối: ${lastError}` : ''}${probeHint ? `; tín hiệu DOM: ${probeHint}` : ''})`,
+      info: lastInfo,
+      summary: lastSummary,
+      attempts,
+      clicks,
+      confirms,
+      probeHint
+    };
   }
 
   function formatSnapshotJson(snapshot, meta) {
@@ -1389,6 +1655,13 @@
     buildSubmitPayload,
     isSubmitSuccessStatus,
     SUBMIT_SUCCESS_STATUSES,
+    SUBMIT_FLOW,
+    unwrapTestInfo,
+    submissionAnswerCount,
+    isSubmittedInfo,
+    summarizeSubmission,
+    formatSubmissionSummary,
+    runSubmitFlow,
     formatSnapshotJson,
     formatSnapshotMarkdown,
     readUserInfo,

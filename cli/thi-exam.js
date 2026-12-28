@@ -27,9 +27,9 @@ const IDB_SNAPSHOT_WAIT_MS = 30000;
 const IDB_POLL_MS = 500;
 const IDB_READ_TIMEOUT_MS = 3000;
 const FILL_DELAY_MS = 120;
-const SUBMIT_BUTTON_WAIT_MS = 5000;
-const SUBMIT_CONFIRM_WAIT_MS = 6000;
-const SUBMIT_DONE_WAIT_MS = 12000;
+const FILL_RETRY_PASSES = 3;
+const FILL_RETRY_PAUSE_MS = 1500;
+const FILL_READY_WAIT_MS = 8000;
 const GATE_POLL_MS = 5000;
 const NAV_TIMEOUT_MS = 60000;
 
@@ -40,12 +40,13 @@ Cách dùng:
   node cli/thi-exam.js --help
 
 Ví dụ:
-  node cli/thi-exam.js https://thi.onluyen.vn/exam-school/<testId> --profile "C:\\path\\to\\chrome-profile"
+  node cli/thi-exam.js https://thi.onluyen.vn/exam-school/<testId> --account phongnn238
+  node cli/thi-exam.js https://thi.onluyen.vn/exam-school/exam/<examId> --account phongnn238 --dry-run
   node cli/thi-exam.js <testId> --profile "C:\\path\\to\\chrome-profile" --start --yes
   node cli/thi-exam.js <url-trang-doing> --profile "C:\\path\\to\\chrome-profile" --start --yes --answers "1A 2B 3C" --auto-fill --submit --yes --wait-gate
 
 Đối số:
-  <url|testId>   URL trang intro/doing trên thi.onluyen.vn/exam-school hoặc testId (tự dựng URL intro).
+  <url|testId>   URL trang intro/doing, URL /exam-school/exam/<examId> (tự đọc exam/detail để lấy testId) hoặc testId (tự dựng URL intro).
 
 Tùy chọn:
   --dry-run              Chỉ mở trang, đọc GET test/info (read-only), in trạng thái + kế hoạch; KHÔNG gọi API bắt đầu, KHÔNG điền, KHÔNG nộp. (Mặc định khi không có --start.)
@@ -57,6 +58,7 @@ Tùy chọn:
   --auto-fill            Tự bấm chọn đáp án trên DOM thật (cần --answers/--answers-file). Chỉ điền khi đang ở trang doing.
   --submit               Bấm nút "Nộp bài" + xác nhận modal (bắt buộc kèm --yes). Chỉ khi đủ cổng thời gian (2/3 thời lượng, sau 3 phút).
   --wait-gate            Với --submit: chờ tới khi đủ cổng nộp (poll test/info). Cần --yes.
+  --account <tên>        Tài khoản trong vault (id/label/email). Tự đăng nhập thi.onluyen.vn và dùng profile riêng cache/thi-exam/profiles/<tên> (kết hợp được với --profile).
   --profile <dir>        Thư mục Chrome profile đã đăng nhập (userDataDir). Có thể đặt env THI_PROFILE.
   --cdp <url>            Attach vào Chrome đang mở qua CDP (ví dụ http://127.0.0.1:9222).
   --headless             Chạy headless (chỉ nên dùng cho dry-run với profile đã đăng nhập).
@@ -68,7 +70,7 @@ An toàn:
   - --start gọi API bắt đầu sau guard test/info (không bấm bừa); --submit chỉ bấm nút thật trên DOM.
   - --start bắt buộc --yes; --submit bắt buộc --yes; mặc định là dry-run chỉ đọc.
   - Không in token/mật khẩu; không tự reload giữa giờ làm bài.
-  - Nếu thiếu cả --profile lẫn --cdp, tool dừng với mã thoát 2 (không tự tạo profile trong repo).
+  - Nếu thiếu cả --account, --profile lẫn --cdp, tool dừng với mã thoát 2 (không tự tạo profile trong repo).
 
 Mã thoát: 0 thành công, 1 lỗi thường, 2 lỗi tham số/thiếu --yes.
 `;
@@ -82,6 +84,24 @@ function show(value) {
   if (value === true) return 'true';
   if (value === false) return 'false';
   return String(value);
+}
+
+function parseExamContainerUrl(value) {
+  const target = String(value || '').trim();
+  if (!/^https?:\/\//i.test(target)) return null;
+  let parsed;
+  try {
+    parsed = new URL(target);
+  } catch (_err) {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== ES.THI_HOST) return null;
+  const match = /^\/exam-school\/exam\/([^/]+)\/?$/.exec(parsed.pathname || '');
+  if (!match) return null;
+  let examId = match[1];
+  try { examId = decodeURIComponent(examId); } catch (_err) {}
+  if (!examId) return null;
+  return { url: target, examId };
 }
 
 function parseArgs(argv) {
@@ -99,6 +119,8 @@ function parseArgs(argv) {
     waitGate: false,
     profile: null,
     cdp: null,
+    account: null,
+    examId: null,
     headless: false,
     out: DEFAULT_OUT_DIR,
     timeoutMin: DEFAULT_TIMEOUT_MIN,
@@ -163,6 +185,12 @@ function parseArgs(argv) {
         if (!value.trim()) out.errors.push('--cdp không được rỗng');
         else out.cdp = value;
       }
+    } else if (arg === '--account') {
+      const value = takeValue();
+      if (value !== null) {
+        if (!value.trim()) out.errors.push('--account không được rỗng');
+        else out.account = value.trim();
+      }
     } else if (arg === '--out') {
       const value = takeValue();
       if (value !== null) {
@@ -192,12 +220,18 @@ function parseArgs(argv) {
   } else {
     const target = positional[0].trim();
     if (/^https?:\/\//i.test(target)) {
-      const route = ES.parseRoute(target);
-      if (!route.isExamSchool || !route.testId || !['intro', 'doing'].includes(route.kind)) {
-        out.errors.push(`URL không hợp lệ (cần trang intro/doing trên thi.onluyen.vn/exam-school): ${target}`);
+      const container = parseExamContainerUrl(target);
+      if (container) {
+        out.url = container.url;
+        out.examId = container.examId;
       } else {
-        out.url = target;
-        out.testId = route.testId;
+        const route = ES.parseRoute(target);
+        if (!/^https:\/\//i.test(target) || !route.isExamSchool || !route.testId || !['intro', 'doing'].includes(route.kind)) {
+          out.errors.push(`URL không hợp lệ (cần trang intro/doing hoặc /exam-school/exam/<examId> trên thi.onluyen.vn): ${target}`);
+        } else {
+          out.url = target;
+          out.testId = route.testId;
+        }
       }
     } else if (/^[A-Za-z0-9_-]+$/.test(target)) {
       out.testId = target;
@@ -214,6 +248,7 @@ function parseArgs(argv) {
   if (out.autoFill && out.answers === null && out.answersFile === null) out.errors.push('--auto-fill cần --answers hoặc --answers-file');
   if (out.answers !== null && out.answersFile !== null) out.errors.push('Chỉ dùng một trong --answers hoặc --answers-file');
   if (out.profile && out.cdp) out.errors.push('Chỉ dùng một trong --profile hoặc --cdp');
+  if (out.account && out.cdp) out.errors.push('Chỉ dùng một trong --cdp hoặc --account/--profile');
   out.dryRun = !out.start;
   return out;
 }
@@ -222,13 +257,17 @@ function resolveBrowserConfig(flags, env) {
   const f = flags && typeof flags === 'object' ? flags : {};
   const envObj = env && typeof env === 'object' ? env : process.env;
   if (f.cdp) return { mode: 'cdp', cdp: String(f.cdp), profile: null, error: null };
-  const profile = f.profile || envObj.THI_PROFILE || envObj.THI_EXAM_PROFILE || null;
+  let profile = f.profile || envObj.THI_PROFILE || envObj.THI_EXAM_PROFILE || null;
+  if (!profile && f.account) {
+    const safe = String(f.account).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(0, 60) || 'account';
+    profile = path.resolve(__dirname, '..', 'cache', 'thi-exam', 'profiles', safe);
+  }
   if (!profile) {
     return {
       mode: null,
       cdp: null,
       profile: null,
-      error: 'Cần --profile <thư mục Chrome profile đã đăng nhập> hoặc --cdp <url CDP để attach trình duyệt đang mở>'
+      error: 'Cần --account <tài khoản trong vault>, --profile <thư mục Chrome profile đã đăng nhập> hoặc --cdp <url CDP để attach trình duyệt đang mở>'
     };
   }
   return { mode: 'profile', cdp: null, profile: path.resolve(String(profile)), error: null };
@@ -325,23 +364,6 @@ async function fetchApiSnapshot(testInfo, testId) {
   } catch (_err) {
     return null;
   }
-}
-
-function unwrapTestInfo(payload) {
-  if (!payload || typeof payload !== 'object') return null;
-  const candidates = [];
-  if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)) candidates.push(payload.data);
-  candidates.push(payload);
-  for (const candidate of candidates) {
-    if (candidate && typeof candidate === 'object' && (
-      candidate.status !== undefined
-      || candidate.duration !== undefined
-      || candidate.totalQuestion !== undefined
-      || candidate.startTime !== undefined
-      || candidate.isMonitor !== undefined
-    )) return candidate;
-  }
-  return candidates[0] || null;
 }
 
 function formatStatusSummary(ctx) {
@@ -614,6 +636,31 @@ function pageClickOption({ stepId, index, idOption }) {
   };
 }
 
+function pageIsOptionChecked({ stepId, index, idOption }) {
+  const block = document.getElementById(`step-${stepId}`);
+  if (!block) return { ok: false, checked: false, reason: 'step_not_found' };
+  const radios = Array.from(block.querySelectorAll('input[type="radio"], input[type=radio]'));
+  if (radios.length === 0) return { ok: false, checked: false, reason: 'no_radio' };
+  let radio = null;
+  if (Number.isInteger(index) && index >= 0 && index < radios.length) radio = radios[index];
+  if (!radio && idOption !== null && idOption !== undefined && idOption !== '') {
+    const wanted = String(idOption);
+    radio = radios.find(item => {
+      if (item.dataset && item.dataset.optionId !== undefined && String(item.dataset.optionId) === wanted) return true;
+      const attr = item.getAttribute('data-id-option');
+      if (attr && String(attr) === wanted) return true;
+      return item.value && String(item.value) === wanted;
+    }) || null;
+  }
+  if (!radio) return { ok: false, checked: false, reason: 'radio_not_found', optionCount: radios.length };
+  return {
+    ok: !!radio.checked,
+    checked: !!radio.checked,
+    optionCount: radios.length,
+    reason: radio.checked ? null : 'not_checked'
+  };
+}
+
 function pageClickSubmitButton() {
   const normalize = value => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
   const isVisible = el => {
@@ -748,6 +795,106 @@ function pageFetchTestInfo({ apiBase, testId }) {
   })();
 }
 
+function pageFetchExamDetail({ apiBase, examId }) {
+  return (async () => {
+    let token = '';
+    try { token = localStorage.getItem('token') || ''; } catch (_err) { token = ''; }
+    if (!token) return { ok: false, error: 'Chưa đăng nhập: không tìm thấy token trong localStorage' };
+    try {
+      const res = await fetch(`${apiBase}/school-online/exam/detail/${encodeURIComponent(examId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        credentials: 'omit'
+      });
+      let payload = null;
+      try { payload = await res.json(); } catch (_err) { payload = null; }
+      if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+      if (!payload || typeof payload !== 'object') return { ok: false, status: res.status, error: 'Phản hồi exam/detail rỗng' };
+      return { ok: true, status: res.status, data: payload };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  })();
+}
+
+function resolveAccountFromVault(accountRef) {
+  const accountVault = require('./account-vault');
+  const loaded = accountVault.loadVault();
+  const data = loaded && loaded.data ? loaded.data : {};
+  const list = Array.isArray(data.accounts) ? data.accounts : [];
+  const wanted = String(accountRef || '').trim();
+  if (!wanted) throw new Error('Thiếu tên tài khoản.');
+  const lower = wanted.toLowerCase();
+  let found = list.find(acc => acc && (acc.id === wanted || acc.label === wanted || acc.username === wanted));
+  if (!found) {
+    found = list.find(acc => acc && typeof acc.username === 'string'
+      && acc.username.toLowerCase().startsWith(`${lower}@`));
+  }
+  if (!found) throw new Error(`Không tìm thấy tài khoản "${wanted}" trong vault.`);
+  if (found.enabled === false) throw new Error(`Tài khoản "${found.label || wanted}" đang TẮT trong vault.`);
+  if (!found.username || !found.password) throw new Error(`Tài khoản "${found.label || wanted}" thiếu tên đăng nhập hoặc mật khẩu.`);
+  return {
+    username: String(found.username),
+    password: String(found.password),
+    label: String(found.label || found.id || wanted)
+  };
+}
+
+async function waitForAuthState(page, timeoutMs = 15000) {
+  const deadline = Date.now() + Math.max(1000, timeoutMs);
+  while (Date.now() < deadline) {
+    try {
+      const state = await page.evaluate(() => {
+        let token = false;
+        try { token = !!localStorage.getItem('token'); } catch (_err) {}
+        return {
+          token,
+          loginPath: /\/login(?:[/?#]|$)/i.test(location.pathname),
+          passwordField: !!document.querySelector('input[type="password"]')
+        };
+      });
+      if (state.passwordField || state.loginPath || state.token) return true;
+    } catch (_err) { /* navigation in progress */ }
+    await sleep(300);
+  }
+  return false;
+}
+
+async function ensureLoggedIn(page, account) {
+  const bulkRunner = require('./bulk-runner');
+  if (!(await bulkRunner.isLoginPage(page))) {
+    await waitForAuthState(page, 12000);
+    if (!(await bulkRunner.isLoginPage(page))) return false;
+  }
+  if (!account) {
+    throw new Error('Trang đăng nhập xuất hiện: hãy dùng --account <tài khoản vault> hoặc --profile đã đăng nhập.');
+  }
+  await bulkRunner.login(page, { username: account.username, password: account.password });
+  return true;
+}
+
+async function resolveExamTestId(page, examId) {
+  let result;
+  try {
+    result = await page.evaluate(pageFetchExamDetail, { apiBase: ES.EXAM_API_BASE, examId: String(examId) });
+  } catch (err) {
+    return { ok: false, error: `Không đọc được exam/detail: ${err && err.message ? err.message : String(err)}` };
+  }
+  if (!result || !result.ok) {
+    return { ok: false, error: `Không đọc được exam/detail/${examId}: ${result && result.error ? result.error : 'lỗi không rõ'}` };
+  }
+  const list = result.data && Array.isArray(result.data.data) ? result.data.data : [];
+  const tests = list.filter(item => item && item.id);
+  if (!tests.length) return { ok: false, error: `Exam ${examId} không có bài thi nào cho tài khoản này.` };
+  const chosen = tests[0];
+  return {
+    ok: true,
+    testId: String(chosen.id),
+    name: chosen.name ? String(chosen.name) : '',
+    total: tests.length
+  };
+}
+
 function pageStartExam({ apiBase, testId }) {
   return (async () => {
     let token = '';
@@ -871,7 +1018,7 @@ async function fetchTestInfoFromPage(page, testId) {
   if (!result || !result.ok) {
     return { ok: false, error: result && result.error ? result.error : 'Không gọi được test/info', status: result && result.status };
   }
-  const data = unwrapTestInfo(result.data);
+  const data = ES.unwrapTestInfo(result.data);
   if (!data || typeof data !== 'object') return { ok: false, error: 'Phản hồi test/info không hợp lệ' };
   return { ok: true, data };
 }
@@ -891,7 +1038,7 @@ async function startExamViaApi(page, testId) {
       network: !!(result && result.network)
     };
   }
-  const data = unwrapTestInfo(result.data);
+  const data = ES.unwrapTestInfo(result.data);
   return { ok: true, status: result.status, data };
 }
 
@@ -1008,44 +1155,98 @@ async function fillAnswers(page, answers, options) {
   const timing = opts.timing || null;
   const delayMs = Number.isFinite(opts.delayMs) ? opts.delayMs : FILL_DELAY_MS;
   const runDeadlineMs = Number.isFinite(opts.runDeadlineMs) ? opts.runDeadlineMs : Infinity;
-  const results = [];
-  let clicked = 0;
-  let verified = 0;
+  const retryPasses = Number.isInteger(opts.retryPasses) && opts.retryPasses >= 1 ? opts.retryPasses : FILL_RETRY_PASSES;
+  const retryPauseMs = Number.isFinite(opts.retryPauseMs) ? opts.retryPauseMs : FILL_RETRY_PAUSE_MS;
+  const readyWaitMs = Number.isFinite(opts.readyWaitMs) ? opts.readyWaitMs : FILL_READY_WAIT_MS;
+  const wait = typeof opts.sleep === 'function' ? opts.sleep : sleep;
+  const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const list = Array.isArray(answers) ? answers.filter(Boolean) : [];
+  const entries = list.map(answer => ({
+    answer,
+    record: {
+      stepId: answer.stepId,
+      number: answer.number,
+      letter: answer.letter,
+      ok: false,
+      reason: 'not_attempted',
+      attempts: 0
+    }
+  }));
+  const collect = () => entries.map(entry => entry.record);
   if (!timing || !timing.deadlineAt) {
-    return { results, clicked, verified, attempted: 0, error: 'missing_deadline' };
+    return { results: collect(), clicked: 0, verified: 0, attempted: 0, error: 'missing_deadline' };
   }
-  for (const answer of answers) {
-    if (Date.now() > runDeadlineMs) {
-      results.push({ stepId: answer.stepId, number: answer.number, letter: answer.letter, ok: false, reason: 'timeout' });
-      break;
-    }
-    const serverNow = Math.floor(Date.now() / 1000) + (Number.isFinite(timing.serverOffset) ? timing.serverOffset : 0);
-    if (serverNow >= timing.deadlineAt) {
-      results.push({ stepId: answer.stepId, number: answer.number, letter: answer.letter, ok: false, reason: 'deadline_passed' });
-      break;
-    }
-    let res;
+  if (typeof page.waitForFunction === 'function') {
     try {
-      res = await page.evaluate(pageClickOption, {
+      await page.waitForFunction(() => {
+        if (document.querySelector('[id^="step-"] input[type="radio"]')) return true;
+        return !!document.querySelector('[id^="step-"] textarea, [id^="step-"] input[type="text"]');
+      }, { timeout: readyWaitMs });
+    } catch (_err) { /* DOM có thể đã sẵn sàng một phần; tiếp tục và để từng câu báo lỗi */ }
+  }
+  const serverNowSec = () => Math.floor(now() / 1000) + (Number.isFinite(timing.serverOffset) ? timing.serverOffset : 0);
+  let remaining = entries.slice();
+  for (let pass = 0; pass < retryPasses && remaining.length > 0; pass++) {
+    if (pass > 0) await wait(retryPauseMs);
+    const nextRemaining = [];
+    for (const item of remaining) {
+      if (now() > runDeadlineMs) {
+        item.record.ok = false;
+        item.record.reason = 'timeout';
+        continue;
+      }
+      if (serverNowSec() >= timing.deadlineAt) {
+        item.record.ok = false;
+        item.record.reason = 'deadline_passed';
+        continue;
+      }
+      const { answer, record } = item;
+      record.attempts += 1;
+      let res;
+      try {
+        res = await page.evaluate(pageClickOption, {
+          stepId: String(answer.stepId),
+          index: Number.isInteger(answer.index) ? answer.index : null,
+          idOption: answer.idOption === undefined ? null : answer.idOption
+        });
+      } catch (err) {
+        res = { ok: false, reason: String(err && err.message ? err.message : err) };
+      }
+      if (res && res.ok) {
+        record.ok = true;
+        record.reason = null;
+      } else {
+        record.ok = false;
+        record.reason = res && res.reason ? res.reason : 'not_checked';
+        nextRemaining.push(item);
+      }
+      if (delayMs > 0) await wait(delayMs);
+    }
+    remaining = nextRemaining;
+  }
+  let verified = 0;
+  for (const { answer, record } of entries) {
+    if (!record.ok) continue;
+    let check = null;
+    try {
+      check = await page.evaluate(pageIsOptionChecked, {
         stepId: String(answer.stepId),
         index: Number.isInteger(answer.index) ? answer.index : null,
         idOption: answer.idOption === undefined ? null : answer.idOption
       });
-    } catch (err) {
-      res = { ok: false, reason: String(err && err.message ? err.message : err) };
+    } catch (_err) {
+      check = null;
     }
-    const record = {
-      stepId: answer.stepId,
-      number: answer.number,
-      letter: answer.letter,
-      ok: !!(res && res.ok),
-      reason: res && res.reason ? res.reason : null
-    };
-    results.push(record);
-    if (record.ok) clicked += 1;
-    await sleep(delayMs);
+    if (check && check.ok === false && check.reason !== 'step_not_found') {
+      record.ok = false;
+      record.reason = check.reason || 'verify_failed';
+      continue;
+    }
+    if (check === null || check.ok === true) verified += 1;
   }
-  return { results, clicked, verified: clicked, attempted: results.length };
+  const results = collect();
+  const clicked = results.filter(item => item.ok).length;
+  return { results, clicked, verified, attempted: entries.length };
 }
 
 async function waitAndClickSubmitButton(page, timeoutMs) {
@@ -1080,29 +1281,30 @@ async function waitAndClickSubmitConfirm(page, timeoutMs) {
   return { ok: false, error: `Không tìm thấy nút xác nhận trong modal nộp bài sau ${Math.round(timeoutMs / 1000)}s${lastReason ? ` (${lastReason})` : ''}` };
 }
 
-async function waitForSubmitCompletion(page, testId, userId, timeoutMs) {
-  const until = Date.now() + timeoutMs;
-  let uid = userId || null;
-  while (true) {
-    try {
-      const signals = await page.evaluate(pageSubmitCompletionText);
-      if (signals && signals.length > 0) {
-        return { completed: true, signal: signals[0] };
-      }
-    } catch (_err) { /* ignore */ }
-    try {
-      if (!uid) uid = await readUserIdFromPage(page);
-      if (uid) {
-        const entry = await readIdbEntryInPage(page, ES.IDB.storeState, `done${testId}${uid}`, 2500);
-        if (entry && entry.ok && !entry.missing && entry.value !== null && entry.value !== undefined) {
-          return { completed: true, signal: 'IDB exam-state done marker' };
-        }
-      }
-    } catch (_err) { /* ignore */ }
-    if (Date.now() >= until) break;
-    await sleep(400);
+async function probeSubmitCompletion(page, testId, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  let route = null;
+  try { route = ES.parseRoute(page.url()); } catch (_err) { route = null; }
+  if (route && route.isExamSchool && route.kind !== 'doing') {
+    return { completed: true, signal: `route:${route.kind || 'other'}`, route };
   }
-  return { completed: false, signal: null };
+  try {
+    if (typeof page.evaluate !== 'function') throw new Error('no_evaluate');
+    const signals = await page.evaluate(pageSubmitCompletionText);
+    if (Array.isArray(signals) && signals.length > 0) {
+      return { completed: true, signal: signals[0], route };
+    }
+  } catch (_err) { /* ignore */ }
+  try {
+    const uid = opts.userId || await readUserIdFromPage(page);
+    if (uid) {
+      const entry = await readIdbEntryInPage(page, ES.IDB.storeState, `done${testId}${uid}`, opts.idbTimeoutMs || 2500);
+      if (entry && entry.ok && !entry.missing && entry.value !== null && entry.value !== undefined) {
+        return { completed: true, signal: 'IDB exam-state done marker', route };
+      }
+    }
+  } catch (_err) { /* ignore */ }
+  return { completed: false, signal: null, route };
 }
 
 async function waitForSubmitGate(page, testId, initialTiming, options) {
@@ -1144,29 +1346,37 @@ async function waitForSubmitGate(page, testId, initialTiming, options) {
   }
 }
 
-async function submitExam(page, testId, timing) {
-  const route = ES.parseRoute(page.url());
-  if (route.kind !== 'doing' || String(route.testId) !== String(testId)) {
-    return { ok: false, error: `không ở trang doing (hiện tại: ${route.pathname || 'không rõ'})` };
-  }
-  if (!timing || timing.canSubmitNow !== true) {
-    return { ok: false, error: `cổng nộp chưa mở (gate=${timing ? timing.gateReason : 'no_timing'})` };
-  }
-  const clickRes = await waitAndClickSubmitButton(page, SUBMIT_BUTTON_WAIT_MS);
-  if (!clickRes.ok) return { ok: false, error: clickRes.error };
-  console.log(`Đã bấm nút "${clickRes.text}".`);
-  const confirmRes = await waitAndClickSubmitConfirm(page, SUBMIT_CONFIRM_WAIT_MS);
-  if (!confirmRes.ok) return { ok: false, error: confirmRes.error };
-  console.log(`Đã bấm xác nhận nộp bài: "${confirmRes.text}".`);
-  const userId = await readUserIdFromPage(page);
-  const doneRes = await waitForSubmitCompletion(page, testId, userId, SUBMIT_DONE_WAIT_MS);
-  if (!doneRes.completed) {
-    return {
-      ok: false,
-      error: `chưa thấy dấu hiệu hoàn tất nộp bài trong ${Math.round(SUBMIT_DONE_WAIT_MS / 1000)}s (không bấm lại, không reload)`
-    };
-  }
-  return { ok: true, signal: doneRes.signal };
+async function submitExam(page, testId, timing, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const log = typeof opts.log === 'function' ? opts.log : message => console.log(message);
+  const fetchInfo = typeof opts.fetchTestInfo === 'function'
+    ? opts.fetchTestInfo
+    : () => fetchTestInfoFromPage(page, testId);
+  const probe = typeof opts.probeCompletion === 'function'
+    ? opts.probeCompletion
+    : () => probeSubmitCompletion(page, testId, opts);
+  const clickSubmit = typeof opts.clickSubmit === 'function'
+    ? opts.clickSubmit
+    : timeoutMs => waitAndClickSubmitButton(page, timeoutMs);
+  const clickConfirm = typeof opts.clickConfirm === 'function'
+    ? opts.clickConfirm
+    : timeoutMs => waitAndClickSubmitConfirm(page, timeoutMs);
+  const readRoute = typeof opts.readRoute === 'function'
+    ? opts.readRoute
+    : () => ES.parseRoute(page.url());
+
+  return ES.runSubmitFlow({
+    ...opts,
+    testId,
+    timing,
+    fetchTestInfo: fetchInfo,
+    probeCompletion: probe,
+    clickSubmit,
+    clickConfirm,
+    readRoute,
+    log,
+    sleep: typeof opts.sleep === 'function' ? opts.sleep : sleep
+  });
 }
 
 /* ---------- Orchestration ---------- */
@@ -1184,11 +1394,18 @@ async function runPrepared(args) {
     console.error(`Lỗi: ${browserConfig.error}`);
     return 2;
   }
-  const route = ES.parseRoute(args.url);
-  const testId = args.testId;
-  if (!testId || !['intro', 'doing'].includes(route.kind)) {
-    console.error('Lỗi: URL/testId không hợp lệ (cần trang intro/doing trên thi.onluyen.vn/exam-school)');
+  if (!args.testId && !args.examId) {
+    console.error('Lỗi: URL/testId không hợp lệ (cần trang intro/doing hoặc /exam-school/exam/<examId>)');
     return 2;
+  }
+  let account = null;
+  if (args.account) {
+    try {
+      account = resolveAccountFromVault(args.account);
+    } catch (err) {
+      console.error(`Lỗi tài khoản: ${err && err.message ? err.message : String(err)}`);
+      return 2;
+    }
   }
   const runDeadlineMs = Date.now() + args.timeoutMin * 60 * 1000;
   let browser = null;
@@ -1199,11 +1416,52 @@ async function runPrepared(args) {
     browser = await openBrowser(browserConfig, args);
     attached = browserConfig.mode === 'cdp';
     page = await acquirePage(browser, attached);
-    await installDebugMonitor(page);
-    await page.goto(args.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
-    const introAllowsReload = route.kind === 'intro';
-    const debugMonitor = await ensureDebugMonitor(page, introAllowsReload);
-
+    const requestedRoute = ES.parseRoute(args.url);
+    const entryUrl = args.dryRun && requestedRoute.kind === 'doing'
+      ? `https://${ES.THI_HOST}/exam-school/${encodeURIComponent(args.testId)}`
+      : args.url;
+    if (!args.dryRun) await installDebugMonitor(page);
+    await page.goto(entryUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    if (account) {
+      let loggedIn = false;
+      try {
+        loggedIn = await ensureLoggedIn(page, account);
+      } catch (err) {
+        console.error(`Lỗi đăng nhập: ${err && err.message ? err.message : String(err)}`);
+        return 1;
+      }
+      if (loggedIn) {
+        console.log(`Đã đăng nhập bằng tài khoản ${account.label}.`);
+        await page.goto(entryUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+      }
+    } else {
+      try {
+        await ensureLoggedIn(page, null);
+      } catch (err) {
+        console.error(`Lỗi đăng nhập: ${err && err.message ? err.message : String(err)}`);
+        return 1;
+      }
+    }
+    let targetUrl = entryUrl;
+    let testId = args.testId;
+    if (!testId && args.examId) {
+      const resolved = await resolveExamTestId(page, args.examId);
+      if (!resolved.ok) {
+        console.error(`Lỗi: ${resolved.error}`);
+        return 1;
+      }
+      testId = resolved.testId;
+      if (resolved.total > 1) {
+        console.log(`Cảnh báo: exam có ${resolved.total} bài thi, dùng bài đầu tiên${resolved.name ? ` (${resolved.name})` : ''}.`);
+      }
+      targetUrl = `https://${ES.THI_HOST}/exam-school/${encodeURIComponent(testId)}`;
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    }
+    const route = ES.parseRoute(targetUrl);
+    if (!testId || !['intro', 'doing'].includes(route.kind)) {
+      console.error('Lỗi: URL/testId không hợp lệ (cần trang intro/doing trên thi.onluyen.vn/exam-school)');
+      return 2;
+    }
     if (args.dryRun) {
       const infoRes = await fetchTestInfoFromPage(page, testId);
       const testInfo = infoRes.ok ? infoRes.data : null;
@@ -1220,9 +1478,14 @@ async function runPrepared(args) {
         keyResult: null,
         answersProvided: answersRaw !== null,
         actions: plan.actions,
-        flags: args,
-        debugMonitor
+        flags: args
       }));
+      const submission = ES.summarizeSubmission(testInfo);
+      if (submission && submission.submitted) {
+        console.log(`Trạng thái: đã nộp (${ES.formatSubmissionSummary(submission)}).`);
+      } else if (submission && submission.answeredCount > 0) {
+        console.log(`Trạng thái: đã lưu ${submission.answeredCount} câu, chưa có xác nhận nộp bài.`);
+      }
       if (args.answers !== null || args.answersFile) {
         console.log('Ghi chú: dry-run chỉ đọc test/info; đáp án sẽ được kiểm tra sau khi có snapshot đề (cần --start --yes).');
       }
@@ -1235,6 +1498,12 @@ async function runPrepared(args) {
       }
       return 0;
     }
+
+    const introAllowsReload = route.kind === 'intro';
+    if (route.kind === 'doing') {
+      await waitAndHandleRegulationModal(page, 2500);
+    }
+    const debugMonitor = await ensureDebugMonitor(page, introAllowsReload);
 
     let testInfo = null;
     if (route.kind === 'intro') {
@@ -1269,6 +1538,7 @@ async function runPrepared(args) {
           return 1;
         }
       } else {
+        console.log('Cảnh báo: gọi API bắt đầu bài thi là hành động không thể hoàn tác (sẽ tính lượt làm bài).');
         const started = await startExamViaApi(page, testId);
         if (!started.ok) {
           console.error(`Lỗi: API bắt đầu thất bại: ${started.error}${started.network ? ' (lỗi mạng/timeout — có thể server đã tạo lượt; tải lại trang giới thiệu để kiểm tra trước khi thử lại)' : ''}`);
@@ -1431,7 +1701,12 @@ async function runPrepared(args) {
         console.error(`Nộp bài thất bại/không xác nhận: ${submitRes.error || 'lỗi không rõ'}`);
         return 1;
       }
-      console.log(`Đã nộp bài xong: ${submitRes.signal}.`);
+      const summaryText = ES.formatSubmissionSummary(submitRes.summary);
+      if (submitRes.alreadySubmitted) {
+        console.log(`Bài đã được nộp trước đó (server xác nhận): ${summaryText}.`);
+      } else {
+        console.log(`Đã nộp bài và server xác nhận: ${summaryText} (${submitRes.signal}, ${submitRes.attempts} lần bấm).`);
+      }
       return 0;
     }
 
@@ -1477,14 +1752,26 @@ module.exports = {
   DEFAULT_OUT_DIR,
   DEFAULT_TIMEOUT_MIN,
   parseArgs,
+  parseExamContainerUrl,
   resolveBrowserConfig,
+  resolveAccountFromVault,
+  resolveExamTestId,
   resolveAnswersRaw,
   decideActions,
   buildPlan,
   computeServerTiming,
-  unwrapTestInfo,
+  unwrapTestInfo: ES.unwrapTestInfo,
   formatStatusSummary,
   startExamViaApi,
+  isSubmittedInfo: ES.isSubmittedInfo,
+  summarizeSubmission: ES.summarizeSubmission,
+  formatSubmissionSummary: ES.formatSubmissionSummary,
+  probeSubmitCompletion,
+  submitExam,
+  fillAnswers,
+  fetchTestInfoFromPage,
+  readUserIdFromPage,
+  waitForSubmitGate,
   main
 };
 

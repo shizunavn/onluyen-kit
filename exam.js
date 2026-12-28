@@ -40,6 +40,7 @@
     already: { label: 'Đã chọn sẵn', cls: 'ok' },
     not_found: { label: 'Không tìm thấy câu/ô trên trang', cls: 'bad' },
     no_option: { label: 'Không tìm thấy lựa chọn', cls: 'bad' },
+    verify_failed: { label: 'Chưa giữ được lựa chọn sau khi kiểm tra lại', cls: 'bad' },
     error: { label: 'Lỗi', cls: 'bad' }
   };
 
@@ -1449,7 +1450,8 @@
       if (!results.length) lines.push('Trang thi không trả danh sách kết quả từng câu.');
       const checkedCount = Number.isFinite(Number(res.checkedCount)) ? Number(res.checkedCount) : null;
       const total = Number.isFinite(Number(res.total)) ? Number(res.total) : entries.length;
-      const summary = `Kết quả điền: ${okCount}/${results.length || entries.length} câu thao tác OK${failCount ? `, ${failCount} câu lỗi` : ''}${checkedCount !== null ? ` · Trang ghi nhận đã chọn ${checkedCount}/${total} câu` : ''}.`;
+      const verified = res.verified === undefined || res.verified === null ? null : Number(res.verified);
+      const summary = `Kết quả điền: ${okCount}/${results.length || entries.length} câu thao tác OK${failCount ? `, ${failCount} câu lỗi` : ''}${verified !== null ? ` (kiểm tra lại DOM: ${verified} câu giữ lựa chọn)` : ''}${checkedCount !== null ? ` · Trang ghi nhận đã chọn ${checkedCount}/${total} câu` : ''}.`;
       showActionResult(summary, lines, failCount ? 'warn' : 'ok');
     } catch (error) {
       showActionResult(
@@ -1489,20 +1491,29 @@
         state.timingAt = Date.now();
       }
       if (!res || res.ok !== true) throw new Error((res && res.error) || 'Trang thi không nộp được bài.');
-      const lines = [
-        `Đường nộp: ${res.via === 'api' ? 'API receive/answer (fallback)' : 'nút DOM'}`,
-        `Bấm nút nộp: ${res.clicked ? 'có' : 'không'}`,
-        `Xác nhận modal: ${res.confirmed ? 'có' : 'không'}`,
-        `Done marker: ${res.doneMarker === undefined || res.doneMarker === null ? '—' : String(res.doneMarker)}`,
-        `Kết quả: ${res.resultText || res.message || '—'}`
-      ];
-      if (res.via === 'api') lines.push(`Status API: ${res.serverStatus ?? '—'} · đã gửi ${res.submittedCount ?? 0} câu`);
+      const lines = [];
+      if (res.via === 'api') {
+        lines.push('Đường nộp: API receive/answer (fallback — không bấm được nút DOM)');
+        lines.push(`Status API: ${res.serverStatus ?? '—'} · đã gửi ${res.submittedCount ?? 0} câu`);
+        lines.push(`Kết quả: ${res.resultText || res.message || '—'}`);
+      } else {
+        const summaryText = res.summaryText
+          || (res.summary && typeof ES.formatSubmissionSummary === 'function' ? ES.formatSubmissionSummary(res.summary) : '');
+        lines.push(`Server xác nhận: ${res.serverConfirmed ? 'có (test/info status=2)' : 'không'} · kiểm tra: ${res.signal || '—'}`);
+        if (summaryText) lines.push(`Kết quả: ${summaryText}`);
+        lines.push(`Số lần bấm nút Nộp: ${res.attempts ?? 0} · xác nhận modal: ${res.confirms ?? 0}${res.alreadySubmitted ? ' · (đã nộp từ trước)' : ''}`);
+        if (res.doneMarker) lines.push('Done marker IDB: có (gợi ý, không dùng để xác nhận)');
+        if (res.resultText) lines.push(`Tín hiệu trang: ${res.resultText}`);
+        if (Array.isArray(res.logs)) {
+          for (const entry of res.logs) lines.push(String(entry));
+        }
+      }
       if (res.warning) lines.push({ text: `⚠️ ${res.warning}`, cls: 'warn' });
-      showActionResult('✅ Đã gửi yêu cầu nộp bài.', lines, 'ok');
+      showActionResult(res.via === 'api' ? '✅ Đã nộp bài qua API (chưa kiểm tra test/info).' : '✅ Đã nộp bài — server xác nhận.', lines, 'ok');
     } catch (error) {
       showActionResult(
         `Lỗi khi nộp bài: ${(error && error.message) || error}`,
-        ['Kiểm tra modal/nút nộp trên trang thi. Nếu trang đã nộp thành công, không bấm lại.'],
+        ['Kiểm tra trang thi và test/info (status=2 mới là đã nộp). Nếu server đã xác nhận, không bấm lại.'],
         'bad'
       );
     } finally {

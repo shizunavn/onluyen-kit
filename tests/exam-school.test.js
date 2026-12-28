@@ -320,12 +320,23 @@ const at = now => examSchool.computeExamTiming(info20, now);
   );
   assert.equal(okInfo.ok, true);
   assert.equal(okInfo.reason, 'ok');
-  assert.equal(okInfo.warnings.length, 1);
+  assert.equal(okInfo.warnings.length, 2);
+  assert.ok(okInfo.warnings.some(w => /fullscreen/i.test(w) && /isMonitor/i.test(w)));
+  assert.ok(okInfo.warnings.some(w => /Thiếu thời lượng/i.test(w)));
+  const monitorOnly = examSchool.evaluateStartGuard(
+    { status: 0, duration: 20, isMonitor: true },
+    { testId: 'x1', nowSec: now }
+  );
+  assert.equal(monitorOnly.ok, true);
+  assert.equal(monitorOnly.warnings.length, 2);
+  assert.ok(monitorOnly.warnings.some(w => /isMonitor/i.test(w)));
+  assert.ok(monitorOnly.warnings.some(w => /2\/3/.test(w)));
   const anytime = examSchool.evaluateStartGuard(
     { status: 0, startTime: 3000, endTime: 1000, canSubmitAnytime: true },
     { testId: 'x1', nowSec: now }
   );
   assert.equal(anytime.ok, true, 'canSubmitAnytime bỏ qua check giờ mở/hết hạn');
+  assert.equal(anytime.warnings.length, 0, 'canSubmitAnytime không cảnh báo cổng 2/3');
 }
 
 let t = at(T0 + 180);
@@ -723,6 +734,117 @@ assert.equal(examSchool.isSubmitSuccessStatus(0), false);
 assert.equal(examSchool.isSubmitSuccessStatus(3), false);
 assert.equal(examSchool.isSubmitSuccessStatus(null), false);
 assert.deepEqual(examSchool.SUBMIT_SUCCESS_STATUSES, [1, 2, 4, 7]);
+
+// --- submit confirmation helpers + runSubmitFlow ---
+assert.deepEqual(examSchool.unwrapTestInfo({ data: { status: 2 } }), { status: 2 });
+assert.equal(examSchool.unwrapTestInfo(JSON.stringify({ data: { data: { status: '2' } } })).status, '2');
+assert.equal(examSchool.unwrapTestInfo(null), null);
+
+const savedOnly = { data: { status: 1, dataAnswerSubmit: '{"st1":0,"st2":1}' } };
+assert.equal(examSchool.unwrapTestInfo(savedOnly).status, 1);
+assert.equal(examSchool.isSubmittedInfo(savedOnly), false);
+const submitted = {
+  data: {
+    status: 2, testId: 't1', totalCorrect: 20, totalIncorrect: 0, totalSkip: 0,
+    totalScore: 0, maxScore: 10, durationDoing: 900, dataAnswerSubmit: '{"st1":0}'
+  }
+};
+assert.equal(examSchool.isSubmittedInfo(submitted), true);
+const summary = examSchool.summarizeSubmission(submitted);
+assert.equal(summary.submitted, true);
+assert.equal(summary.totalScore, 0); // giữ 0 điểm
+assert.equal(summary.maxScore, 10);
+assert.equal(summary.answeredCount, 1);
+assert.equal(summary.totalSkip, 0);
+const missingScore = examSchool.summarizeSubmission({ data: { status: 2, testId: 't2' } });
+assert.equal(missingScore.totalScore, null);
+assert.equal(missingScore.totalCorrect, null);
+assert.match(examSchool.formatSubmissionSummary(summary), /điểm=0\/10, đúng=20, sai=0, bỏ=0, đã lưu=1 câu, status=2/);
+assert.equal(examSchool.formatSubmissionSummary(missingScore), 'status=2');
+
+// runSubmitFlow: click -> poll tới status=2; modal không bắt buộc.
+let clock = 0;
+const sleeps = [];
+const logs = [];
+let clicks = 0;
+let fetchCount = 0;
+const flowSuccess = await examSchool.runSubmitFlow({
+  testId: 't1',
+  timing: { canSubmitNow: true },
+  now: () => clock,
+  sleep: async ms => { sleeps.push(ms); clock += ms; },
+  log: msg => logs.push(msg),
+  fetchTestInfo: async () => {
+    fetchCount++;
+    if (fetchCount < 3) return { ok: true, data: { status: 1, dataAnswerSubmit: '[1,2]' } };
+    return { ok: true, data: { status: 2, testId: 't1', totalCorrect: 20, totalScore: 10, maxScore: 10 } };
+  },
+  clickSubmit: async () => { clicks++; return { ok: true, text: 'Nộp bài' }; },
+  clickConfirm: async () => ({ ok: false, error: 'no modal' }),
+  probeCompletion: async () => ({ completed: false }),
+  readRoute: () => ({ kind: 'doing', testId: 't1' }),
+  retryMs: 7000,
+  pollMs: 500,
+  totalWaitMs: 8000
+});
+assert.equal(flowSuccess.ok, true);
+assert.equal(flowSuccess.signal, 'server:test/info');
+assert.equal(flowSuccess.attempts, 1);
+assert.equal(flowSuccess.clicks, 1);
+assert.equal(flowSuccess.confirms, 0);
+assert.equal(flowSuccess.alreadySubmitted, false);
+assert.equal(flowSuccess.summary.totalScore, 10);
+assert.equal(clicks, 1);
+assert.ok(sleeps.length >= 1);
+assert.ok(logs.some(line => /Không thấy modal xác nhận/.test(line)));
+
+// Retry bấm nút khi lần đầu click thất bại; không xác nhận -> lỗi rõ + summary.
+let clock2 = 0;
+let clickAttempts = 0;
+const flowFailure = await examSchool.runSubmitFlow({
+  testId: 't1',
+  timing: { canSubmitNow: true },
+  now: () => clock2,
+  sleep: async ms => { clock2 += ms; },
+  fetchTestInfo: async () => ({ ok: true, data: { status: 1, dataAnswerSubmit: '[1]' } }),
+  clickSubmit: async () => {
+    clickAttempts++;
+    return clickAttempts < 2 ? { ok: false, error: 'submit_button_not_found' } : { ok: true, text: 'Nộp bài' };
+  },
+  clickConfirm: async () => ({ ok: true, text: 'Xác nhận' }),
+  probeCompletion: async () => ({ completed: true, signal: 'route:history' }),
+  readRoute: () => ({ kind: 'doing', testId: 't1' }),
+  retryMs: 7000,
+  pollMs: 500,
+  totalWaitMs: 9000
+});
+assert.equal(flowFailure.ok, false);
+assert.equal(flowFailure.attempts, 2);
+assert.equal(flowFailure.clicks, 1);
+assert.equal(flowFailure.confirms, 1);
+assert.match(flowFailure.error, /server chưa xác nhận nộp bài/);
+assert.match(flowFailure.error, /tín hiệu DOM: route:history/);
+assert.equal(flowFailure.summary.status, 1);
+assert.equal(flowFailure.summary.answeredCount, 1);
+
+// Đã nộp sẵn (route rời doing + test/info status=2) -> ok, không bấm.
+let earlyClicks = 0;
+const flowAlready = await examSchool.runSubmitFlow({
+  testId: 't1',
+  timing: { canSubmitNow: true },
+  sleep: async () => {},
+  fetchTestInfo: async () => ({ ok: true, data: { status: 2, testId: 't1', totalScore: 9 } }),
+  clickSubmit: async () => { earlyClicks++; return { ok: true }; },
+  readRoute: () => ({ kind: 'history', testId: 't1' })
+});
+assert.equal(flowAlready.ok, true);
+assert.equal(flowAlready.alreadySubmitted, true);
+assert.equal(earlyClicks, 0);
+
+// Gate chưa mở -> từ chối ngay.
+const gated = await examSchool.runSubmitFlow({ testId: 't1', timing: { canSubmitNow: false, gateReason: 'before_two_thirds' } });
+assert.equal(gated.ok, false);
+assert.match(gated.error, /before_two_thirds/);
 
 console.log('OK: exam-school adapter contract, normalize, answer keys, timing, export, IDB, DOM fallback');
 })().catch(err => { console.error(err); process.exitCode = 1; });

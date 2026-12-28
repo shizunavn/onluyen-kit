@@ -100,6 +100,14 @@ Mở trang kết quả của một bài đã chấm và bấm Lấy & Sao chép 
 
 Popup có thêm ba mục phụ: Kiểm tra toàn bộ đề / Xuất báo cáo lỗi (so khớp JSON với đề trên trang mà không chọn đáp án), Debug (tải log từng câu của lần chạy gần nhất, không ghi nội dung đề hay đáp án), và tab Ghi chú & Feedback (tạo Prompt Gợi ý kiểu Socratic, xuất đề ra Markdown/JSON và lưu ghi chú cục bộ).
 
+### Bài thi `exam-school` trên `thi.onluyen.vn`
+
+Extension chạy trên `https://thi.onluyen.vn/*` gồm ba content script: `thi-guard.js` (đặt `localStorage.debug_monitor='true'` từ `document_start`; có thể tắt trong cài đặt extension bằng `examSchool.settings.debugMonitor=false`), `adapters/exam-school.js` và `content-exam.js`. Mở form **Bài thi exam-school** trong popup để xem trạng thái, đề, điền đáp án và nộp bài; form không tự bấm Bắt đầu/Nộp khi chưa xác nhận.
+
+- Điền đáp án: thử lại tối đa 3 pass cho câu lỗi/DOM chưa sẵn sàng rồi đọc lại DOM để xác minh radio đã được giữ lựa chọn.
+- Nộp bài: bấm nút Nộp (bấm xác nhận modal nếu có) rồi poll `test/info` tới khi `status=2`, thử bấm lại mỗi 7 giây trong tối đa 60 giây. Kết quả hiển thị theo dữ liệu máy chủ (điểm, đúng/sai/bỏ). Modal, redirect hay done marker chỉ là gợi ý, không dùng để xác nhận đã nộp.
+- Dọn dữ liệu ghi hình local (`session-recordings`, `edrec_active_session`, `cheating_logs_*`) bằng nút trong form; không xoá đáp án/bài làm.
+
 ### Định dạng JSON đáp án
 
 Ưu tiên định dạng object có `snapshot_id` (lấy tự động trong prompt để khóa đúng phiên đề), hoặc mảng `[...]` trực tiếp:
@@ -137,6 +145,16 @@ npm run bulk:dry
 `npm run dashboard` mở giao diện trình duyệt để chạy hoặc dừng runner, theo dõi tiến trình từng tài khoản, sửa `bulk-tests.txt`, quản lý tài khoản và xuất kết quả ra CSV/JSON.
 
 Server chỉ lắng nghe trên `127.0.0.1`, xác thực bằng token một lần qua cookie (`HttpOnly`, `SameSite=Strict`) và bật CSP `default-src 'self'`. Chế độ mặc định là `dry-run`; muốn nộp bài thật phải gõ `NOP` để xác nhận. Giao diện chỉ hiện số lượng Gemini API key và không xuất mật khẩu tài khoản ra ngoài. Đặc tả endpoint xem tại `dashboard/API.md`.
+
+### Kiểm tra trạng thái bài thi `exam-school`
+
+Trong menu `npm start`, dán link `https://thi.onluyen.vn/exam-school/...`, chọn một tài khoản trong vault rồi chọn **Chạy thử**. Có thể kiểm tra trực tiếp từ terminal bằng lệnh sau.
+
+```sh
+node cli/thi-exam.js "URL_BAI_THI" --account "TEN_TAI_KHOAN" --dry-run
+```
+
+Trên Windows, `start.bat thi` nhận cùng các đối số. Chế độ này đọc thông tin bài thi và trạng thái nộp qua phiên đăng nhập. Nếu dán link trang đang làm bài, CLI dùng trang giới thiệu để tra cứu trạng thái. Kết quả phân biệt số câu đã lưu với trạng thái đã nộp do máy chủ xác nhận.
 
 ### Quản lý nhiều tài khoản
 
